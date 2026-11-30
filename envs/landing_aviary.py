@@ -82,12 +82,12 @@ class LandingAviary(BaseRLAviary):
         # Max change of the velocity command per control step (m/s); None = commands applied as they come
         self.action_rate_limit = action_rate_limit
         self.applied_cmd = np.zeros(3)
-        # Actions relative to the pad (stage 3, residual control): the action is a correction of at most this many m/s
+        # Actions relative to the pad (from stage C, residual control): the action is a correction of at most this many m/s
         # on top of the pad's velocity, instead of an absolute velocity up to the speed limit. With speed limit 10 an
-        # absolute action turns exploration noise into +-3 m/s; relative to the pad it stays at stage 2's scale.
+        # absolute action turns exploration noise into +-3 m/s; relative to the pad it stays at stage B's scale.
         # None = absolute velocity actions, as before.
         self.relative_action_scale = relative_action_scale
-        # The vehicle broadcasts its current acceleration (stage 3, like a datalink from a cooperative vehicle)
+        # The vehicle broadcasts its current acceleration (from stage C, like a datalink from a cooperative vehicle)
         self.pad_accel_obs = pad_accel_obs
         self.pad_acc = np.zeros(3)
         self.obs_size = 12 + 3 * own_velocity_obs + 3 * (action_rate_limit is not None) + 3 * pad_accel_obs

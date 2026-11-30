@@ -117,7 +117,7 @@ def main() -> None:
             pad = f"pad {np.linalg.norm(env.pad_vel):.2f} m/s"
             while True:
                 t = env.step_counter / env.PYB_FREQ
-                now = f"pad {np.linalg.norm(env.pad_vel):.2f} m/s"  # current speed: it changes in stage 3
+                now = f"pad {np.linalg.norm(env.pad_vel):.2f} m/s"  # current speed: it changes from stage C on
                 video.append_data(caption(render(env), f"seed {seed}   {now}   t = {t:4.1f} s"))
                 obs, _, terminated, truncated, info = env.step(policy.act(obs))
                 if terminated or truncated:

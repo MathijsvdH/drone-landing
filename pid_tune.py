@@ -13,9 +13,9 @@ from envs.landing_aviary import LandingAviary
 from evaluate import run_episode
 from pid_baseline import PIDLander
 
-# Tunes the PID for stage 3 (fast vehicle that speeds up and brakes) on validation seeds, like the stage-2 KI sweep:
+# Tunes the PID for stage C (fast vehicle that speeds up and brakes) on validation seeds, like the stage-B KI sweep:
 # the baseline gets its settings chosen on the same seeds as the agent's checkpoints, never on test seeds.
-STAGE3_ENV = {"pad_speed_range": (4.0, 8.33), "speed_limit": 10.0, "drag": True, "start_following": True,
+STAGE_C_ENV = {"pad_speed_range": (4.0, 8.33), "speed_limit": 10.0, "drag": True, "start_following": True,
               "pad_per_physics_step": True, "pad_accel_range": (1.0, 2.0), "own_velocity_obs": True,
               "action_rate_limit": 0.08, "pad_accel_obs": True}
 GRID = {
@@ -28,17 +28,17 @@ GRID = {
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Sweep PID gains for stage 3 on validation seeds.")
+    parser = argparse.ArgumentParser(description="Sweep PID gains for stage C on validation seeds.")
     parser.add_argument("--seed", type=int, default=500, help="validation seeds; never tune on the test seeds")
     parser.add_argument("--episodes", type=int, default=100)
     parser.add_argument("--workers", type=int, default=15)
-    parser.add_argument("--out", type=Path, default=Path("results/pid/val/stage3_tune.csv"))
+    parser.add_argument("--out", type=Path, default=Path("results/pid/val/tune_C.csv"))
     return parser.parse_args()
 
 
 def evaluate_config(job: tuple[dict, int, int]) -> list[dict]:
     params, seed, episodes = job
-    env = LandingAviary(**STAGE3_ENV)
+    env = LandingAviary(**STAGE_C_ENV)
     policy = PIDLander(speed_limit=env.SPEED_LIMIT, dt=env.CTRL_TIMESTEP, feedforward=True, **params)
     rows = [{**params, **run_episode(env, policy, seed + i, gui=False)} for i in range(episodes)]
     env.close()
@@ -54,7 +54,7 @@ def main() -> None:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(args.out, index=False)
 
-    # Same rule as the stage-2 PID: highest success, then the fastest
+    # Same rule as the stage-B PID: highest success, then the fastest
     summary = df.groupby(list(GRID)).agg(success=("success", "mean"), time_s=("duration_s", "median"),
                                          touchdown_max=("touchdown_speed", "max"), offset_max=("touchdown_offset", "max"),
                                          tilt_max=("max_tilt_deg", "max"))

@@ -81,10 +81,10 @@ def git_commit() -> str:
     return git("rev-parse", "--short", "HEAD") + ("-dirty" if git("status", "--porcelain") else "")
 
 
-# Named recipes so a run is one short command. A preset only changes the defaults: any flag given on the command line
+# Named recipes per stage (the letter in the run names, see docs/roadmap.md), so a run is one short command. A preset only changes the defaults: any flag given on the command line
 # still wins, and config.json records every resolved setting (and the preset name), so nothing is hidden.
 # The library-style defaults below stay as they were, so the long commands in docs/ keep their meaning.
-STAGE2 = {  # run 8: moving pad, safety margin, rate limiter, landing reward graded on offset and touchdown speed
+STAGE_B = {  # run B08: moving pad, safety margin, rate limiter, landing reward graded on offset and touchdown speed
     "timesteps": 5_000_000,
     "pad_speed": [0.2, 0.5],
     "own_velocity_obs": True,
@@ -94,8 +94,8 @@ STAGE2 = {  # run 8: moving pad, safety margin, rate limiter, landing reward gra
     "landing_reward_edge": 50.0,
     "landing_speed_reward_edge": 50.0,
 }
-STAGE3 = {  # stage 2's recipe on a vehicle at 4-30 km/h that speeds up and brakes at 1-2 m/s^2 (2026-11-24)
-    **STAGE2,
+STAGE_C = {  # stage B's recipe on a vehicle at 4-30 km/h that speeds up and brakes at 1-2 m/s^2 (2026-11-24)
+    **STAGE_B,
     "pad_speed": [4.0, 8.33],
     "speed_limit": 10.0,
     "drag": True,
@@ -104,7 +104,11 @@ STAGE3 = {  # stage 2's recipe on a vehicle at 4-30 km/h that speeds up and brak
     "pad_accel": [1.0, 2.0],
     "pad_accel_obs": True,
 }
-PRESETS = {"stage2": STAGE2, "stage3": STAGE3}
+# D: the same vehicle at a constant speed (a cooperative vehicle holds its speed while a drone lands, 2026-11-30),
+# with run C11's relative actions. The broadcast acceleration stays in the observation (always 0 here) so stage E,
+# where the vehicle brakes for bends, has the same observation.
+STAGE_D = {**{k: v for k, v in STAGE_C.items() if k != "pad_accel"}, "relative_action_scale": 2.0}
+PRESETS = {"B": STAGE_B, "C": STAGE_C, "D": STAGE_D}
 
 
 def parse_args() -> argparse.Namespace:
@@ -145,10 +149,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--pad-accel", type=float, nargs=2, default=None, metavar=("MIN", "MAX"),
                         help="pad changes speed within --pad-speed, accelerating/braking at this rate (m/s^2)")
     parser.add_argument("--pad-accel-obs", action=argparse.BooleanOptionalAction, default=False,
-                        help="the pad broadcasts its acceleration: 3 values appended to the observation (stage 3)")
+                        help="the pad broadcasts its acceleration: 3 values appended to the observation (from stage C)")
     parser.add_argument("--relative-action-scale", type=float, default=None,
                         help="actions are a correction (max this many m/s) on top of the pad's velocity instead of an "
-                             "absolute velocity (stage 3, residual control); default = absolute")
+                             "absolute velocity (from stage C, residual control); default = absolute")
     parser.add_argument("--normalize-obs", action=argparse.BooleanOptionalAction, default=False,
                         help="scale each observation value by its running mean / std (VecNormalize); the statistics "
                              "are saved next to every checkpoint and used by evaluation")
@@ -199,7 +203,7 @@ def main() -> None:
                        monitor_dir=str(run_dir / "monitor"),
                        monitor_kwargs={"info_keywords": ("outcome", "touchdown_speed", "touchdown_offset")})
     if args.normalize_obs:
-        # Stage 3: own velocity reaches ~8 m/s while the relative position that decides a landing is ~0.3 m, so the
+        # Stage C: own velocity reaches ~8 m/s while the relative position that decides a landing is ~0.3 m, so the
         # raw inputs differ ~15x in scale. Rewards stay raw: the reward is the thing we compare between runs.
         env = VecNormalize(env, norm_obs=True, norm_reward=False, clip_obs=10.0, gamma=args.gamma)
 

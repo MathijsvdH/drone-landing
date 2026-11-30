@@ -7,7 +7,7 @@ same safety layer, same seeds.
 <p align="center">
   <img src="assets/landing_run8.gif" alt="PPO agent landing softly on a pad moving at 0.34 m/s" width="640">
 </p>
-<p align="center"><em>The final stage-2 agent (run 8) landing on a pad moving at 0.34 m/s: 0.06 m/s touchdown, 1.3 cm from the centre.</em></p>
+<p align="center"><em>The final stage-B agent (run 8) landing on a pad moving at 0.34 m/s: 0.06 m/s touchdown, 1.3 cm from the centre.</em></p>
 
 ## Results
 
@@ -15,7 +15,7 @@ A landing counts as successful when the touchdown speed is below 0.5 m/s and the
 centre. Policies are deterministic. Settings (PID gains, agent checkpoints) are chosen on validation seeds 500-599 only;
 test seeds are fresh and run once.
 
-### Stage 2: pad moving in a straight line at 0.2-0.5 m/s (final)
+### Stage B: pad moving in a straight line at 0.2-0.5 m/s (final)
 
 10,000 test episodes per controller. The agent is run 8, trained with three seeds (30,000 episodes in total,
 seeds 40000-59999); the PID was run on seeds 40000-49999.
@@ -28,16 +28,20 @@ seeds 40000-59999); the PID was run on seeds 40000-49999.
 The agent is as safe as the PID, lands softer and more precisely in the typical case, and is about 3x faster.
 The PID still has the tighter worst case (max touchdown speed and offset).
 
-### Stage 1: static pad
+### Stage A: static pad
 
 100 test episodes (seeds 1000-1099): PPO 100% (touchdown 0.18 m/s, offset 2.9 cm, 2.7 s), PID 100%
 (0.15 m/s, 1.6 cm, 8.8 s).
 
-### Stage 3: vehicle at 4-30 km/h that speeds up and brakes (in progress)
+### Stages C and D: vehicle at up to 30 km/h (in progress)
 
-The pad is now a vehicle driving at 4-8.33 m/s (up to 30 km/h), changing speed at 1-2 m/s², with air drag. The drone starts
-already flying along with it. On validation seeds, the PID (re-tuned for this stage) lands 91% in 10.5 s. The best
-agent so far lands 77% in 3.8 s, and misses mostly by landing more than 10 cm off-centre. Work in progress, see the roadmap.
+Stage C (first attempt): the pad is a vehicle driving at 4-8.33 m/s (up to 30 km/h) with air drag, changing speed at
+1-2 m/s² every few seconds; the drone starts already flying along with it. On validation seeds the PID (re-tuned for
+this stage) lands 91% in 10.5 s, the best agent 77% in 3.8 s (mostly missing by more than 10 cm). The random speed
+changes turned out to be unrealistic: a cooperative vehicle that sends its data to the drone would simply hold its
+speed while the drone lands, and real systems follow and land when it is safe. Stage D therefore uses a constant
+speed, where the agent's real weakness shows (precision at high speed: 86% vs the PID's 100%). Stage E adds a
+realistic road route (braking for a bend and accelerating out).
 
 ### What made the difference
 
@@ -62,7 +66,7 @@ Each change was tested in its own training run, one change at a time:
 - Success rates near 100% need large tests: 0 failures in 100 episodes only shows a failure rate below ~3%.
   The final claims use 10,000 episodes per controller.
 - Results that look perfect on one training seed may not replicate: run 7a had 0 failures on seed 0 but 7 on seed 2.
-  The final stage-2 agent was therefore confirmed on three seeds.
+  The final stage-B agent was therefore confirmed on three seeds.
 - At 30 km/h the action had to change. With an absolute velocity command and a 10 m/s speed limit, exploration noise
   was ±3 m/s, and the agent learned to fly along without ever descending. Commanding a correction on top of the
   vehicle's velocity, which is how real flight stacks layer guidance and control, broke that trap.
@@ -72,16 +76,16 @@ Each change was tested in its own training run, one change at a time:
 The environment, `LandingAviary`, extends `BaseRLAviary` from
 [gym-pybullet-drones](https://github.com/utiasDSL/gym-pybullet-drones) (PyBullet physics, Crazyflie 2.x model).
 
-- **Observation (18 values; 21 in stage 3):**
+- **Observation (18 values; 21 in stage C):**
   - position and velocity relative to the pad;
   - roll / pitch / yaw and angular velocity;
   - the drone's own velocity;
   - the velocity command currently applied (after the rate limiter);
-  - in stage 3, the vehicle's acceleration, broadcast as by a cooperative vehicle with a datalink.
+  - in stage C, the vehicle's acceleration, broadcast as by a cooperative vehicle with a datalink.
 
   No absolute world coordinates.
 - **Action:** a target velocity, tracked by the library's built-in controller at 30 Hz, through a rate limiter of
-  0.08 m/s per step (2.4 m/s²). In stage 3 the action is a correction of up to 2 m/s on top of the vehicle's velocity.
+  0.08 m/s per step (2.4 m/s²). In stage C the action is a correction of up to 2 m/s on top of the vehicle's velocity.
 - **Reward:** potential-based progress towards the pad, a small time penalty, a landing bonus that drops linearly with
   offset and touchdown speed, a mild penalty for a bad landing (-20) and a large one for a crash (-100). Each term is
   logged separately.
@@ -96,11 +100,11 @@ The environment, `LandingAviary`, extends `BaseRLAviary` from
 
 ```bash
 uv sync
-uv run train.py --preset stage2 --run-name my_run          # run 8's recipe; flags override the preset
-uv run evaluate.py --model results/my_run/checkpoints/model_3000000_steps.zip --seed 40000 --episodes 10000 --workers 12
+uv run train.py --preset B --run-name B99_my_run       # stage B recipe (run 8); flags override the preset
+uv run evaluate.py --model results/B99_my_run/checkpoints/model_3000000_steps.zip --seed 40000 --episodes 10000 --workers 12
 uv run evaluate.py --pid --own-velocity-obs --action-rate-limit 0.08 --pad-speed 0.2 0.5 --seed 40000 --episodes 10000 --workers 12
-uv run record_video.py --model results/my_run/model.zip --seeds 40000 40001
-uv run compare_video.py --left results/my_run/model.zip --right pid --labels PPO PID --seeds 40000 --out results/compare/demo.mp4
+uv run record_video.py --model results/B99_my_run/model.zip --seeds 40000 40001
+uv run compare_video.py --left results/B99_my_run/model.zip --right pid --labels PPO PID --seeds 40000 --out results/compare/demo.mp4
 ```
 
 `evaluate.py` reads the task and observation settings from the run's `config.json`, so a model is always evaluated
@@ -110,10 +114,10 @@ on what it was trained on.
 
 ```
 envs/landing_aviary.py   Custom environment: pad / vehicle, observation, reward, termination, rate limiter
-train.py                 PPO training (presets stage2 / stage3), TensorBoard outcome and touchdown logging
+train.py                 PPO training (presets B / C / D), TensorBoard outcome and touchdown logging
 evaluate.py              Fixed-seed evaluation (agent or PID), per-episode CSV, parallel workers
 pid_baseline.py          PID controller baseline
-pid_sweep.py, pid_tune.py  PID speed-success sweep (stage 2) and gain tuning (stage 3) on validation seeds
+pid_sweep.py, pid_tune.py  PID speed-success sweep (stage B) and gain tuning (stage C) on validation seeds
 record_video.py          Headless video with a follow camera, can replay episodes by outcome from an eval CSV
 compare_video.py         Two controllers side by side on the same seeds
 notebooks/               Analysis of training logs and evaluation CSVs
@@ -122,13 +126,17 @@ results/                 Models, logs, CSVs and videos (git-ignored)
 
 ## Roadmap
 
-- [x] Landing on a static pad
+Stages are lettered; run names are `<stage><run number>_<tag>` (e.g. `B08_soft`).
+
+- [x] A: landing on a static pad
 - [x] PID baseline on the same seeds
-- [x] Pad moving in a straight line at constant speed (as safe as the PID, softer, more precise and 3x faster)
-- [ ] Fast vehicle (up to 30 km/h) that speeds up and brakes (in progress)
-- [ ] Turns / random paths
-- [ ] Wind and sensor noise (delay and noise on the vehicle's broadcast)
-- [ ] Stretch: tilting deck, camera-only landing
+- [x] B: pad moving in a straight line at constant speed (as safe as the PID, softer, more precise and 3x faster)
+- [x] C: fast vehicle (up to 30 km/h) with random speed changes (first attempt, replaced by D and E)
+- [ ] D: fast vehicle at a constant speed (in progress)
+- [ ] E: road route: braking for a bend, accelerating out; land when it is safe
+- [ ] F: camera-based relative position (marker detection with realistic noise, delay and dropouts)
+- [ ] G: ship deck (heave / pitch / roll, waiting for a calm window)
+- [ ] Future work: wind and wake turbulence, learning from pixels end-to-end
 
 ## License
 
