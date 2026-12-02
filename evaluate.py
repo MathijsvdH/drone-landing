@@ -51,7 +51,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--pad-accel", type=float, nargs=2, default=None, metavar=("MIN", "MAX"),
                         help="pad changes speed, accelerating/braking at this rate (m/s^2)")
     parser.add_argument("--pid-gains", choices=PID_GAINS, default=None,
-                        help="PID only: the gains tuned for this stage (pid_baseline.PID_GAINS); default: stage A/B gains")
+                        help="PID only: the gains tuned for this stage (pid_baseline.PID_GAINS); default: the static / slow gains")
     parser.add_argument("--pad-accel-obs", action="store_true",
                         help="PID only: the pad's acceleration in the observation (agents use their config.json)")
     parser.add_argument("--stochastic", action="store_true", help="sample actions instead of taking the mean")
@@ -126,7 +126,7 @@ def training_env_kwargs(model: Path) -> dict:
         "pad_per_physics_step": config.get("pad_per_physics_step", False),
         "pad_accel_range": tuple(config["pad_accel"]) if config.get("pad_accel") else None,
         "pad_accel_obs": config.get("pad_accel_obs", False),
-        "relative_action_scale": config.get("relative_action_scale"),  # None = absolute actions (before run C11)
+        "relative_action_scale": config.get("relative_action_scale"),  # None = absolute actions (before run 11)
     }
 
 
@@ -214,7 +214,7 @@ def default_out(args: argparse.Namespace, pad_speed: tuple) -> Path:
         name += f"_rate{args.action_rate_limit:g}" if args.action_rate_limit is not None else ""
         name += f"_vmax{args.speed_limit:g}" if args.speed_limit is not None else ""
         name += "_accelobs" if args.pad_accel_obs else ""
-        name += f"_gains{args.pid_gains}" if args.pid_gains else ""
+        name += f"_gains_{args.pid_gains}" if args.pid_gains else ""
     else:
         folder = run_dir(args.model) / "eval"
         name = checkpoint_label(args.model) + ("_stochastic" if args.stochastic else "")

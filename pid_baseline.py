@@ -18,12 +18,14 @@ DESCENT_GAIN = 0.6  # descent speed per metre of height above the pad
 MIN_DESCENT = 0.15  # m/s; keep moving down at the end instead of hovering just above the pad
 MAX_DESCENT = 0.5  # m/s; well under the 1.0 m/s speed limit
 
-# Gains per stage (letter, as in the run names), each tuned with pid_tune.py on validation seeds 500-599.
-# Stages A and B use the defaults above.
+# Gains per stage (its name, as in the run names), each tuned with pid_tune.py on validation seeds 500-599.
+# Stages static and slow use the defaults above.
 PID_GAINS = {
-    # C: vehicle at 4-8.33 m/s, speeding up / braking at 1-2 m/s^2, drag. 91% in ~10.7 s. Acceleration lead and
+    # accel: vehicle at 4-8.33 m/s, speeding up / braking at 1-2 m/s^2, drag. 91% in ~10.7 s. Acceleration lead and
     # steady-only descent did not help (2026-11-24, see docs/experiments.md).
-    "C": {"kp": 2.4, "ki": 1.0, "accel_lead": 0.0, "align_radius": 0.15},
+    "accel": {"kp": 2.4, "ki": 1.0, "accel_lead": 0.0, "align_radius": 0.15},
+    # fast: the same vehicle at a constant speed. 100% in ~7.5 s (accel's gains: 100% in 8.7 s); 2026-12-01, tune_fast.csv
+    "fast": {"kp": 2.4, "ki": 1.0, "align_radius": 0.3},
 }
 
 
@@ -52,10 +54,10 @@ class PIDLander:
         self.speed_limit = speed_limit
         self.dt = dt
         self.feedforward = feedforward
-        # From stage C: the vehicle broadcasts its acceleration (values 18-20). Commanding where the pad's velocity will be
+        # From stage accel on: the vehicle broadcasts its acceleration (values 18-20). Commanding where the pad's velocity will be
         # accel_lead seconds from now makes up for the lag of the rate limiter and the inner velocity loop.
         self.accel_lead = accel_lead
-        # From stage C: only descend while the vehicle drives at a steady speed (broadcast acceleration 0), and hold height
+        # From stage accel on: only descend while the vehicle drives at a steady speed (broadcast acceleration 0), and hold height
         # while it brakes or speeds up; landing during a speed change is where the touchdown drifts off-centre
         self.steady_descent = steady_descent
         if ki is None:

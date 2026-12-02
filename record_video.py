@@ -9,6 +9,7 @@ from PIL import Image, ImageDraw
 
 from envs.landing_aviary import LandingAviary
 from evaluate import checkpoint_label, load_agent, run_dir, training_env_kwargs
+from scenery import add_scenery, chase_view, heading_of, paint_sky, wide_view
 
 WIDTH, HEIGHT = 1280, 720
 HOLD_SECONDS = 1.0  # freeze on the final frame so the touchdown is visible
@@ -27,6 +28,10 @@ def parse_args() -> argparse.Namespace:
                         help="pad speed range in m/s; default: from the CSV if static, else the model's training range")
     parser.add_argument("--out", type=Path, default=None,
                         help="default: <run>/videos/<checkpoint>_seeds_<seeds>.mp4 (or <csv name>.mp4 with --from-csv)")
+    parser.add_argument("--pretty", action="store_true",
+                        help="demo look: full-size truck with the pad on its roof, road, trees, sky (visual only)")
+    parser.add_argument("--camera", choices=["chase", "wide", "pip"], default="chase",
+                        help="with --pretty: chase cam, roadside wide shot, or chase with the wide shot inset")
     return parser.parse_args()
 
 
@@ -73,19 +78,38 @@ def reset_with_floor(env: LandingAviary, seed: int):
     return obs, info
 
 
-def render(env: LandingAviary) -> np.ndarray:
-    # Camera looks at the point between drone and pad, so both stay in view
-    drone = env._getDroneStateVector(0)[0:3]
-    target = (drone + env.pad_pos) / 2
-    distance = 1.2 + 0.8 * np.linalg.norm(drone - env.pad_pos)
-    view = p.computeViewMatrixFromYawPitchRoll(cameraTargetPosition=target, distance=distance,
-                                               yaw=-35, pitch=-25, roll=0, upAxisIndex=2,
-                                               physicsClientId=env.CLIENT)
-    proj = p.computeProjectionMatrixFOV(fov=50, aspect=WIDTH / HEIGHT, nearVal=0.05, farVal=50,
+def render(env: LandingAviary, view: list[float] | None = None, pretty: bool = False,
+           width: int = WIDTH, height: int = HEIGHT, fov: float = 50) -> np.ndarray:
+    # Default camera: fixed world angle, looking at the point between drone and pad, so both stay in view
+    if view is None:
+        drone = env._getDroneStateVector(0)[0:3]
+        target = (drone + env.pad_pos) / 2
+        distance = 1.2 + 0.8 * np.linalg.norm(drone - env.pad_pos)
+        view = p.computeViewMatrixFromYawPitchRoll(cameraTargetPosition=target, distance=distance,
+                                                   yaw=-35, pitch=-25, roll=0, upAxisIndex=2,
+                                                   physicsClientId=env.CLIENT)
+    proj = p.computeProjectionMatrixFOV(fov=fov, aspect=width / height, nearVal=0.05, farVal=400 if pretty else 50,
                                         physicsClientId=env.CLIENT)
-    _, _, rgba, _, _ = p.getCameraImage(WIDTH, HEIGHT, view, proj, shadow=1,
-                                        renderer=p.ER_TINY_RENDERER, physicsClientId=env.CLIENT)
-    return np.reshape(rgba, (HEIGHT, WIDTH, 4))[:, :, :3].astype(np.uint8)
+    _, _, rgba, _, segmentation = p.getCameraImage(width, height, view, proj, shadow=1,
+                                                   renderer=p.ER_TINY_RENDERER, physicsClientId=env.CLIENT)
+    rgb = np.reshape(rgba, (height, width, 4))[:, :, :3].astype(np.uint8)
+    return paint_sky(rgb, np.reshape(segmentation, (height, width))) if pretty else rgb
+
+
+def pretty_frame(env: LandingAviary, truck, camera: str) -> np.ndarray:
+    # The truck follows the pad; then one of the demo cameras (pip = chase cam with the wide shot in a corner)
+    heading = heading_of(env, truck)
+    truck.place(env.pad_pos, heading)
+    if camera == "wide":
+        return render(env, wide_view(env, heading), pretty=True, fov=35)
+    frame = render(env, chase_view(env, heading), pretty=True)
+    if camera == "pip":
+        w, h = WIDTH // 3, HEIGHT // 3
+        inset = render(env, wide_view(env, heading), pretty=True, width=w, height=h, fov=35)
+        frame = frame.copy()
+        frame[HEIGHT - h - 24:HEIGHT - 16, WIDTH - w - 24:WIDTH - 16] = 245  # white border
+        frame[HEIGHT - h - 20:HEIGHT - 20, WIDTH - w - 20:WIDTH - 20] = inset
+    return frame
 
 
 def caption(frame: np.ndarray, text: str) -> np.ndarray:
@@ -113,12 +137,19 @@ def main() -> None:
 
     with imageio.get_writer(out, fps=fps, codec="libx264", quality=8) as video:
         for seed, expected_outcome in expected.items():
-            obs, _ = reset_with_floor(env, seed)
+            if args.pretty:
+                obs, _ = env.reset(seed=seed)
+                truck = add_scenery(env, seed)
+            else:
+                obs, _ = reset_with_floor(env, seed)
             pad = f"pad {np.linalg.norm(env.pad_vel):.2f} m/s"
             while True:
                 t = env.step_counter / env.PYB_FREQ
-                now = f"pad {np.linalg.norm(env.pad_vel):.2f} m/s"  # current speed: it changes from stage C on
-                video.append_data(caption(render(env), f"seed {seed}   {now}   t = {t:4.1f} s"))
+                now = f"pad {np.linalg.norm(env.pad_vel):.2f} m/s"  # current speed: it changes from stage accel on
+                if args.pretty:
+                    now = f"truck {np.linalg.norm(env.pad_vel) * 3.6:.0f} km/h"
+                frame = pretty_frame(env, truck, args.camera) if args.pretty else render(env)
+                video.append_data(caption(frame, f"seed {seed}   {now}   t = {t:4.1f} s"))
                 obs, _, terminated, truncated, info = env.step(policy.act(obs))
                 if terminated or truncated:
                     break
@@ -126,7 +157,8 @@ def main() -> None:
             if info["touchdown_speed"] is not None:
                 result += (f"   speed {info['touchdown_speed']:.2f} m/s"
                            f"   offset {info['touchdown_offset'] * 100:.1f} cm")
-            final = caption(render(env), f"seed {seed}   {pad}   {result}")
+            frame = pretty_frame(env, truck, args.camera) if args.pretty else render(env)
+            final = caption(frame, f"seed {seed}   {pad}   {result}")
             for _ in range(int(HOLD_SECONDS * fps)):
                 video.append_data(final)
             print(f"seed {seed}: {result}")
