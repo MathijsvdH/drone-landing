@@ -52,6 +52,8 @@ def parse_args() -> argparse.Namespace:
                         help="pad changes speed, accelerating/braking at this rate (m/s^2)")
     parser.add_argument("--pid-gains", choices=PID_GAINS, default=None,
                         help="PID only: the gains tuned for this stage (pid_baseline.PID_GAINS); default: the static / slow gains")
+    parser.add_argument("--landing-guard", action="store_true",
+                        help="PID only: fly through the landing guard (agents use their config.json)")
     parser.add_argument("--pad-accel-obs", action="store_true",
                         help="PID only: the pad's acceleration in the observation (agents use their config.json)")
     parser.add_argument("--stochastic", action="store_true", help="sample actions instead of taking the mean")
@@ -65,6 +67,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--speed-limit is only for --pid; it changes what an agent's actions mean")
     if args.pid_gains and not args.pid:
         parser.error("--pid-gains is only for --pid")
+    if args.landing_guard and not args.pid:
+        parser.error("--landing-guard is only for --pid; an agent's guard setting comes from its config.json")
     if args.pad_accel_obs and not args.pid:
         parser.error("--pad-accel-obs is only for --pid; an agent's observation comes from its config.json")
     if args.gui and args.workers > 1:
@@ -127,6 +131,7 @@ def training_env_kwargs(model: Path) -> dict:
         "pad_accel_range": tuple(config["pad_accel"]) if config.get("pad_accel") else None,
         "pad_accel_obs": config.get("pad_accel_obs", False),
         "relative_action_scale": config.get("relative_action_scale"),  # None = absolute actions (before run 11)
+        "landing_guard": config.get("landing_guard", False),  # off for runs before 17
     }
 
 
@@ -138,6 +143,7 @@ def run_episode(env: LandingAviary, policy: AgentPolicy | PIDLander, seed: int, 
     reward_sums: dict[str, float] = {}
     total, steps, wall_start = 0.0, 0, time.time()
     max_speed, max_tilt = 0.0, 0.0  # in-flight safety: loss of control shows here even when the landing still counts
+    guard_steps = 0  # how often the landing guard had to slow the descent (only reported when it is on)
     while True:
         obs, reward, terminated, truncated, info = env.step(policy.act(obs))
         total += reward
@@ -145,6 +151,7 @@ def run_episode(env: LandingAviary, policy: AgentPolicy | PIDLander, seed: int, 
         state = env._getDroneStateVector(0)
         max_speed = max(max_speed, float(np.linalg.norm(state[10:13])))
         max_tilt = max(max_tilt, float(np.degrees(max(abs(state[7]), abs(state[8])))))
+        guard_steps += int(info.get("guard_clipped", False))
         for key, value in info.items():
             if key.startswith("reward/"):
                 reward_sums[key] = reward_sums.get(key, 0.0) + value
@@ -170,6 +177,7 @@ def run_episode(env: LandingAviary, policy: AgentPolicy | PIDLander, seed: int, 
         "pad_heading_deg": float(np.degrees(np.arctan2(pad_vel[1], pad_vel[0]))),
         **({"pad_accel": env.pad_accel, "pad_speed_end": float(np.linalg.norm(env.pad_vel))}
            if env.pad_accel_range is not None else {}),
+        **({"guard_steps": guard_steps} if env.landing_guard else {}),
         **reward_sums,
     }
 
@@ -214,6 +222,7 @@ def default_out(args: argparse.Namespace, pad_speed: tuple) -> Path:
         name += f"_rate{args.action_rate_limit:g}" if args.action_rate_limit is not None else ""
         name += f"_vmax{args.speed_limit:g}" if args.speed_limit is not None else ""
         name += "_accelobs" if args.pad_accel_obs else ""
+        name += "_guard" if args.landing_guard else ""
         name += f"_gains_{args.pid_gains}" if args.pid_gains else ""
     else:
         folder = run_dir(args.model) / "eval"
@@ -234,7 +243,8 @@ def main() -> None:
         env_kwargs = {"pad_speed_range": (0.0, 0.0), "own_velocity_obs": args.own_velocity_obs,
                       "action_rate_limit": args.action_rate_limit,
                       "speed_limit": args.speed_limit if args.speed_limit is not None else 1.0,
-                      "pad_accel_obs": args.pad_accel_obs}
+                      "pad_accel_obs": args.pad_accel_obs,
+                      "landing_guard": args.landing_guard}
     else:
         env_kwargs = training_env_kwargs(args.model)
     if args.pad_speed is not None:

@@ -35,7 +35,12 @@ class EpisodeStatsCallback(BaseCallback):
             for key, value in info.items():
                 if key.startswith("reward/"):
                     self.sums[i][key] += value
+            if "guard_clipped" in info:  # landing guard on: count the steps where it had to slow the descent
+                self.sums[i]["guard_steps"] += float(info["guard_clipped"])
+                self.sums[i]["steps"] += 1.0
             if done:
+                if self.sums[i].get("steps"):  # .get: a defaultdict lookup would add the key (and log it) when off
+                    self.logger.record_mean("guard/clipped_share", self.sums[i].pop("guard_steps") / self.sums[i].pop("steps"))
                 for key, total in self.sums[i].items():
                     self.logger.record_mean(f"episode_{key}", total)
                 for outcome in OUTCOMES:
@@ -153,6 +158,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--relative-action-scale", type=float, default=None,
                         help="actions are a correction (max this many m/s) on top of the pad's velocity instead of an "
                              "absolute velocity (from stage accel on, residual control); default = absolute")
+    parser.add_argument("--landing-guard", action=argparse.BooleanOptionalAction, default=False,
+                        help="safety layer: descend only when lined up above the pad, and slowly near it (run 17)")
+    parser.add_argument("--fast-speed-share", type=float, default=None,
+                        help="training only: this share of episodes draws the pad speed from the top quarter of the "
+                             "range (run 18); evaluation stays uniform")
     parser.add_argument("--normalize-obs", action=argparse.BooleanOptionalAction, default=False,
                         help="scale each observation value by its running mean / std (VecNormalize); the statistics "
                              "are saved next to every checkpoint and used by evaluation")
@@ -188,7 +198,9 @@ def main() -> None:
                   "pad_per_physics_step": args.pad_per_physics_step,
                   "pad_accel_range": tuple(args.pad_accel) if args.pad_accel else None,
                   "pad_accel_obs": args.pad_accel_obs,
-                  "relative_action_scale": args.relative_action_scale}
+                  "relative_action_scale": args.relative_action_scale,
+                  "landing_guard": args.landing_guard,
+                  "fast_speed_share": args.fast_speed_share}
     # env_kwargs and the commit are a record of exactly what was trained; evaluate.py reads the flat keys
     config = {**vars(args), "env_kwargs": env_kwargs, "git_commit": git_commit(),
               "omp_num_threads": os.environ["OMP_NUM_THREADS"]}

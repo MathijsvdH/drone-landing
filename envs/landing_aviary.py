@@ -39,6 +39,15 @@ LANDING_REWARD = 100.0  # soft, centred touchdown (at the exact centre if the re
 BAD_LANDING_PENALTY = -20.0  # touched the pad too fast or off-centre; mild so the agent doesn't avoid the pad
 CRASH_PENALTY = -100.0  # ground contact, too much tilt, or out of bounds
 
+# Landing guard (stage fast, run 17): a safety layer that only limits how fast the drone may descend, like the landing
+# logic of real autopilots (PX4 slows the descent near the ground, MPC_LAND_ALT / MPC_LAND_SPEED, and its precision
+# landing only descends within a horizontal radius of the target, PLD_HACC_RAD).
+GUARD_RADIUS = 0.04  # m; within this horizontal offset the cone allows a touchdown
+GUARD_SLOPE = 2.0  # cone: no descent below 2 x (horizontal offset - GUARD_RADIUS) above the pad
+GUARD_TAU = 0.5  # s; above the cone, approach its boundary no faster than in this time (the rate limiter can follow)
+GUARD_LAND_SPEED = 0.25  # m/s, max descent right at the pad ...
+GUARD_LAND_GAIN = 1.0  # ... plus this much per metre of height (so ~0.3 m/s in the last 5 cm)
+
 
 class LandingAviary(BaseRLAviary):
 
@@ -66,6 +75,8 @@ class LandingAviary(BaseRLAviary):
                  pad_accel_range: tuple[float, float] | None = None,
                  pad_accel_obs: bool = False,
                  relative_action_scale: float | None = None,
+                 landing_guard: bool = False,
+                 fast_speed_share: float | None = None,
                  ):
         self.EPISODE_LEN_SEC = episode_len_sec
         self.pad_speed_range = pad_speed_range  # m/s, sampled per episode; (0, 0) = static pad
@@ -87,6 +98,13 @@ class LandingAviary(BaseRLAviary):
         # absolute action turns exploration noise into +-3 m/s; relative to the pad it stays at the slow stage's scale.
         # None = absolute velocity actions, as before.
         self.relative_action_scale = relative_action_scale
+        # Landing guard: limits only the descent part of the velocity command (see GUARD_*), between the policy and the
+        # rate limiter. Off = commands go through unchanged, as before.
+        self.landing_guard = landing_guard
+        self.guard_clipped = False
+        # Training only: this share of episodes draws the pad speed from the top quarter of pad_speed_range (where
+        # stage fast's failures are); None = uniform, as before. Evaluation never sets it.
+        self.fast_speed_share = fast_speed_share
         # The vehicle broadcasts its current acceleration (from stage accel on, like a datalink from a cooperative vehicle)
         self.pad_accel_obs = pad_accel_obs
         self.pad_acc = np.zeros(3)
@@ -143,6 +161,9 @@ class LandingAviary(BaseRLAviary):
         # Drawn after the start position, so a static pad gives exactly the same episodes as before
         heading = self.np_random.uniform(0, 2 * np.pi)
         speed = self.np_random.uniform(*self.pad_speed_range)
+        if self.fast_speed_share is not None and self.np_random.random() < self.fast_speed_share:
+            low, high = self.pad_speed_range
+            speed = self.np_random.uniform(high - (high - low) / 4, high)
         self.pad_pos = np.array([0.0, 0.0, PAD_HEIGHT])
         self.pad_vel = speed * np.array([np.cos(heading), np.sin(heading), 0.0])
         self.pad_heading = np.array([np.cos(heading), np.sin(heading), 0.0])
@@ -215,6 +236,8 @@ class LandingAviary(BaseRLAviary):
             self._advancePad(self.CTRL_TIMESTEP)
         if self.relative_action_scale is not None:
             action = self._relativeToAbsolute(action)
+        if self.landing_guard:
+            action = self._guardLanding(action)
         if self.action_rate_limit is not None:
             action = self._limitActionRate(action)
         return super().step(action)
@@ -261,6 +284,29 @@ class LandingAviary(BaseRLAviary):
         norm = np.linalg.norm(a[0:3])
         correction = self.relative_action_scale * abs(a[3]) * (a[0:3] / norm if norm > 0 else np.zeros(3))
         velocity = self.pad_vel + correction
+        speed = np.linalg.norm(velocity)
+        if speed == 0:
+            return np.zeros((1, 4))
+        return np.hstack([velocity / speed, min(speed / self.SPEED_LIMIT, 1.0)]).reshape(1, 4)
+
+    def _guardLanding(self, action: np.ndarray) -> np.ndarray:
+        # Safety layer: the drone may only come down close to the pad when it is lined up above it, and only slowly.
+        # Below a cone (height < GUARD_SLOPE x (horizontal offset - GUARD_RADIUS)) it may not descend at all; above
+        # it, the descent is capped so the cone is reached no faster than in GUARD_TAU, and never faster than
+        # GUARD_LAND_SPEED + GUARD_LAND_GAIN x height. Climbing and horizontal motion are never touched, so the guard
+        # can only make a landing slower, never cause one. It uses what the drone knows: its position relative to the
+        # pad (datalink / camera) and its own height.
+        a = np.asarray(action, dtype=float).reshape(4)
+        norm = np.linalg.norm(a[0:3])
+        velocity = self.SPEED_LIMIT * abs(a[3]) * (a[0:3] / norm if norm > 0 else np.zeros(3))
+        relative = self._getDroneStateVector(0)[0:3] - self.pad_pos
+        offset, height = float(np.linalg.norm(relative[0:2])), float(relative[2])
+        cone = GUARD_SLOPE * max(0.0, offset - GUARD_RADIUS)
+        max_descent = max(0.0, min((height - cone) / GUARD_TAU, GUARD_LAND_SPEED + GUARD_LAND_GAIN * max(height, 0.0)))
+        self.guard_clipped = bool(velocity[2] < -max_descent)
+        if not self.guard_clipped:
+            return action
+        velocity[2] = -max_descent
         speed = np.linalg.norm(velocity)
         if speed == 0:
             return np.zeros((1, 4))
@@ -380,6 +426,7 @@ class LandingAviary(BaseRLAviary):
             "too_fast": self.too_fast,
             "off_centre": self.off_centre,
             "distance": self.prev_dist,
+            **({"guard_clipped": self.guard_clipped} if self.landing_guard else {}),
             **{f"reward/{name}": value for name, value in self.reward_terms.items()},
         }
 
