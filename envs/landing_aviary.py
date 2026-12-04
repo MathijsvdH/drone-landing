@@ -47,6 +47,17 @@ GUARD_SLOPE = 2.0  # cone: no descent below 2 x (horizontal offset - GUARD_RADIU
 GUARD_TAU = 0.5  # s; above the cone, approach its boundary no faster than in this time (the rate limiter can follow)
 GUARD_LAND_SPEED = 0.25  # m/s, max descent right at the pad ...
 GUARD_LAND_GAIN = 1.0  # ... plus this much per metre of height (so ~0.3 m/s in the last 5 cm)
+# Guard v2 (2026-12-04): run 17's failures were soft grazes off-centre, the drone hanging at its contact height while the
+# vehicle pulled ahead. v2 measures height from where the drone touches, climbs back when it is below the cone (PX4's
+# precision landing also climbs when the target drifts off at low height), and always allows a slow final descent.
+GUARD_CONTACT_HEIGHT = 0.04  # m; centre-of-mass height above the pad top at first contact (measured 2.5-4.0 cm)
+GUARD_CLIMB = 0.5  # m/s, max climb the guard commands to get back above the cone
+GUARD_MIN_DESCENT = 0.1  # m/s, always allowed above the cone, so the last centimetres don't take forever
+GUARD_DEADBAND = 0.04  # m; v2 only climbs when this far below the cone (in between: hold), so a wobble doesn't bob
+# v2's cone, chosen with the PID on seeds 100000-100299 (all 12 tried variants 100%; this one is the tightest that
+# costs little time: 7.65 s vs 7.3 s without a guard, max offset 4.6 cm). v1 keeps GUARD_RADIUS / GUARD_SLOPE.
+GUARD2_RADIUS = 0.05
+GUARD2_SLOPE = 1.5
 
 
 class LandingAviary(BaseRLAviary):
@@ -75,7 +86,7 @@ class LandingAviary(BaseRLAviary):
                  pad_accel_range: tuple[float, float] | None = None,
                  pad_accel_obs: bool = False,
                  relative_action_scale: float | None = None,
-                 landing_guard: bool = False,
+                 landing_guard: bool | int = False,
                  fast_speed_share: float | None = None,
                  ):
         self.EPISODE_LEN_SEC = episode_len_sec
@@ -100,7 +111,7 @@ class LandingAviary(BaseRLAviary):
         self.relative_action_scale = relative_action_scale
         # Landing guard: limits only the descent part of the velocity command (see GUARD_*), between the policy and the
         # rate limiter. Off = commands go through unchanged, as before.
-        self.landing_guard = landing_guard
+        self.landing_guard = int(landing_guard)  # 0 off, 1 = v1 (run 17; True in its config), 2 = v2
         self.guard_clipped = False
         # Training only: this share of episodes draws the pad speed from the top quarter of pad_speed_range (where
         # stage fast's failures are); None = uniform, as before. Evaluation never sets it.
@@ -302,11 +313,30 @@ class LandingAviary(BaseRLAviary):
         relative = self._getDroneStateVector(0)[0:3] - self.pad_pos
         offset, height = float(np.linalg.norm(relative[0:2])), float(relative[2])
         cone = GUARD_SLOPE * max(0.0, offset - GUARD_RADIUS)
-        max_descent = max(0.0, min((height - cone) / GUARD_TAU, GUARD_LAND_SPEED + GUARD_LAND_GAIN * max(height, 0.0)))
-        self.guard_clipped = bool(velocity[2] < -max_descent)
-        if not self.guard_clipped:
-            return action
-        velocity[2] = -max_descent
+        if self.landing_guard == 2:
+            cone = GUARD2_SLOPE * max(0.0, offset - GUARD2_RADIUS)
+            # v2: height above the point where the drone touches; below the cone it must climb back
+            clearance = height - GUARD_CONTACT_HEIGHT
+            if offset > GUARD2_RADIUS and clearance < cone:
+                # Not lined up and too low: climb back to the dead zone; within the dead zone: only no descent (as v1).
+                # Lined up (offset within GUARD_RADIUS) a slow descent is always allowed: the contact height varies
+                # with tilt (2.5-4 cm), so a fixed one would hold a lined-up drone hovering millimetres above the pad.
+                min_vz = min(GUARD_CLIMB, max(0.0, (cone - GUARD_DEADBAND - clearance) / GUARD_TAU))
+                self.guard_clipped = bool(velocity[2] < min_vz)
+                velocity[2] = max(velocity[2], min_vz)
+            else:
+                max_descent = min(max((clearance - cone) / GUARD_TAU, GUARD_MIN_DESCENT),
+                                  GUARD_LAND_SPEED + GUARD_LAND_GAIN * clearance)
+                self.guard_clipped = bool(velocity[2] < -max_descent)
+                velocity[2] = max(velocity[2], -max_descent)
+            if not self.guard_clipped:
+                return action
+        else:
+            max_descent = max(0.0, min((height - cone) / GUARD_TAU, GUARD_LAND_SPEED + GUARD_LAND_GAIN * max(height, 0.0)))
+            self.guard_clipped = bool(velocity[2] < -max_descent)
+            if not self.guard_clipped:
+                return action
+            velocity[2] = -max_descent
         speed = np.linalg.norm(velocity)
         if speed == 0:
             return np.zeros((1, 4))

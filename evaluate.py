@@ -52,8 +52,8 @@ def parse_args() -> argparse.Namespace:
                         help="pad changes speed, accelerating/braking at this rate (m/s^2)")
     parser.add_argument("--pid-gains", choices=PID_GAINS, default=None,
                         help="PID only: the gains tuned for this stage (pid_baseline.PID_GAINS); default: the static / slow gains")
-    parser.add_argument("--landing-guard", action="store_true",
-                        help="PID only: fly through the landing guard (agents use their config.json)")
+    parser.add_argument("--landing-guard", type=int, nargs="?", const=1, default=0, choices=[0, 1, 2],
+                        help="PID only: fly through the landing guard, 1 = v1, 2 = v2 (agents use their config.json)")
     parser.add_argument("--pad-accel-obs", action="store_true",
                         help="PID only: the pad's acceleration in the observation (agents use their config.json)")
     parser.add_argument("--stochastic", action="store_true", help="sample actions instead of taking the mean")
@@ -222,7 +222,7 @@ def default_out(args: argparse.Namespace, pad_speed: tuple) -> Path:
         name += f"_rate{args.action_rate_limit:g}" if args.action_rate_limit is not None else ""
         name += f"_vmax{args.speed_limit:g}" if args.speed_limit is not None else ""
         name += "_accelobs" if args.pad_accel_obs else ""
-        name += "_guard" if args.landing_guard else ""
+        name += {0: "", 1: "_guard", 2: "_guard2"}[args.landing_guard]
         name += f"_gains_{args.pid_gains}" if args.pid_gains else ""
     else:
         folder = run_dir(args.model) / "eval"

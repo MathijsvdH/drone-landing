@@ -158,8 +158,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--relative-action-scale", type=float, default=None,
                         help="actions are a correction (max this many m/s) on top of the pad's velocity instead of an "
                              "absolute velocity (from stage accel on, residual control); default = absolute")
-    parser.add_argument("--landing-guard", action=argparse.BooleanOptionalAction, default=False,
-                        help="safety layer: descend only when lined up above the pad, and slowly near it (run 17)")
+    parser.add_argument("--landing-guard", type=int, nargs="?", const=1, default=0, choices=[0, 1, 2],
+                        help="safety layer: descend only when lined up above the pad, and slowly near it. "
+                             "Without a number = v1 (run 17), 2 = v2 (climbs back when low and not lined up, run 19)")
     parser.add_argument("--fast-speed-share", type=float, default=None,
                         help="training only: this share of episodes draws the pad speed from the top quarter of the "
                              "range (run 18); evaluation stays uniform")
