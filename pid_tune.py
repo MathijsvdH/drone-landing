@@ -43,13 +43,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=500, help="validation seeds; never tune on the test seeds")
     parser.add_argument("--episodes", type=int, default=100)
     parser.add_argument("--workers", type=int, default=15)
+    parser.add_argument("--pad-speed", type=float, nargs=2, default=None, metavar=("MIN", "MAX"),
+                        help="override the stage's vehicle speed range (m/s), e.g. 4 5.56 for a 14-20 km/h vehicle")
+    parser.add_argument("--landing-guard", type=int, default=0, choices=[0, 1, 2],
+                        help="tune through the landing guard (the same safety layer the agent flies with)")
     parser.add_argument("--out", type=Path, default=None, help="default: results/pid/val/tune_<stage>.csv")
     return parser.parse_args()
 
 
-def evaluate_config(job: tuple[dict, int, int]) -> list[dict]:
-    params, seed, episodes, stage = job
-    env = LandingAviary(**STAGE_ENV[stage])
+def evaluate_config(job: tuple[dict, int, int, dict]) -> list[dict]:
+    params, seed, episodes, env_kwargs = job
+    env = LandingAviary(**env_kwargs)
     policy = PIDLander(speed_limit=env.SPEED_LIMIT, dt=env.CTRL_TIMESTEP, feedforward=True, **params)
     rows = [{**params, **run_episode(env, policy, seed + i, gui=False)} for i in range(episodes)]
     env.close()
@@ -59,10 +63,16 @@ def evaluate_config(job: tuple[dict, int, int]) -> list[dict]:
 def main() -> None:
     args = parse_args()
     grid = GRIDS[args.stage]
-    args.out = args.out or Path(f"results/pid/val/tune_{args.stage}.csv")
+    env_kwargs = {**STAGE_ENV[args.stage], "landing_guard": args.landing_guard}
+    name = args.stage
+    if args.pad_speed is not None:
+        env_kwargs["pad_speed_range"] = tuple(args.pad_speed)
+        name += f"_pad{args.pad_speed[0]:g}-{args.pad_speed[1]:g}"
+    name += {0: "", 1: "_guard", 2: "_guard2"}[args.landing_guard]
+    args.out = args.out or Path(f"results/pid/val/tune_{name}.csv")
     configs = [dict(zip(grid, values)) for values in itertools.product(*grid.values())]
     with Pool(args.workers) as pool:
-        results = pool.map(evaluate_config, [(params, args.seed, args.episodes, args.stage) for params in configs])
+        results = pool.map(evaluate_config, [(params, args.seed, args.episodes, env_kwargs) for params in configs])
     df = pd.DataFrame([row for rows in results for row in rows])
     args.out.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(args.out, index=False)
