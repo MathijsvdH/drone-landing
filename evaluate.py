@@ -18,6 +18,7 @@ from stable_baselines3 import PPO
 from gym_pybullet_drones.utils.utils import sync
 
 from envs.landing_aviary import LandingAviary
+from envs.sensors import SENSOR_LAYERS, SENSOR_LEVELS
 from pid_baseline import PID_GAINS, PIDLander
 
 
@@ -56,6 +57,13 @@ def parse_args() -> argparse.Namespace:
                         help="PID only: fly through the landing guard, 1 = v1, 2 = v2 (agents use their config.json)")
     parser.add_argument("--pad-accel-obs", action="store_true",
                         help="PID only: the pad's acceleration in the observation (agents use their config.json)")
+    parser.add_argument("--sensor-level", choices=SENSOR_LEVELS, default=None,
+                        help="stage cam: measured instead of true state (envs/sensors.py); for agents too, as a "
+                             "robustness test. Default: the model's own setting (perfect information before run 22)")
+    parser.add_argument("--pid-filter", action="store_true",
+                        help="PID with --sensor-level: steer on the filtered position estimate, not the last camera fix")
+    parser.add_argument("--sensor-layers", nargs="+", choices=SENSOR_LAYERS, default=None,
+                        help="which sensors are imperfect (default all three); to see which one hurts")
     parser.add_argument("--stochastic", action="store_true", help="sample actions instead of taking the mean")
     parser.add_argument("--gui", action="store_true", help="watch in real time (demo only)")
     args = parser.parse_args()
@@ -71,6 +79,10 @@ def parse_args() -> argparse.Namespace:
         parser.error("--landing-guard is only for --pid; an agent's guard setting comes from its config.json")
     if args.pad_accel_obs and not args.pid:
         parser.error("--pad-accel-obs is only for --pid; an agent's observation comes from its config.json")
+    if args.pid_filter and not (args.pid and args.sensor_level):
+        parser.error("--pid-filter is for --pid with --sensor-level")
+    if args.sensor_layers and not args.sensor_level:
+        parser.error("--sensor-layers needs --sensor-level")
     if args.gui and args.workers > 1:
         parser.error("--gui needs --workers 1")
     return args
@@ -132,6 +144,10 @@ def training_env_kwargs(model: Path) -> dict:
         "pad_accel_obs": config.get("pad_accel_obs", False),
         "relative_action_scale": config.get("relative_action_scale"),  # None = absolute actions (before run 11)
         "landing_guard": config.get("landing_guard", False),  # off for runs before 17
+        # Stage cam (run 22 on); older runs had perfect information
+        "sensor_level": config.get("sensor_level"),
+        "sensor_layers": tuple(config.get("sensor_layers") or SENSOR_LAYERS),
+        "marker_obs": config.get("marker_obs", False),
     }
 
 
@@ -144,6 +160,7 @@ def run_episode(env: LandingAviary, policy: AgentPolicy | PIDLander, seed: int, 
     total, steps, wall_start = 0.0, 0, time.time()
     max_speed, max_tilt = 0.0, 0.0  # in-flight safety: loss of control shows here even when the landing still counts
     guard_steps = 0  # how often the landing guard had to slow the descent (only reported when it is on)
+    seen_steps, estimate_errors = 0, []  # sensor model on: how often the marker was seen, how wrong the estimate was
     while True:
         obs, reward, terminated, truncated, info = env.step(policy.act(obs))
         total += reward
@@ -152,6 +169,9 @@ def run_episode(env: LandingAviary, policy: AgentPolicy | PIDLander, seed: int, 
         max_speed = max(max_speed, float(np.linalg.norm(state[10:13])))
         max_tilt = max(max_tilt, float(np.degrees(max(abs(state[7]), abs(state[8])))))
         guard_steps += int(info.get("guard_clipped", False))
+        if "estimate_error" in info:
+            seen_steps += int(info["marker_visible"])
+            estimate_errors.append(info["estimate_error"])
         for key, value in info.items():
             if key.startswith("reward/"):
                 reward_sums[key] = reward_sums.get(key, 0.0) + value
@@ -178,6 +198,10 @@ def run_episode(env: LandingAviary, policy: AgentPolicy | PIDLander, seed: int, 
         **({"pad_accel": env.pad_accel, "pad_speed_end": float(np.linalg.norm(env.pad_vel))}
            if env.pad_accel_range is not None else {}),
         **({"guard_steps": guard_steps} if env.landing_guard else {}),
+        # The error at the end is the one the drone landed with (touchdown or the last step)
+        **({"marker_seen_share": seen_steps / steps, "estimate_error_mean": float(np.mean(estimate_errors)),
+            "estimate_error_max": float(np.max(estimate_errors)), "estimate_error_end": estimate_errors[-1]}
+           if estimate_errors else {}),
         **reward_sums,
     }
 
@@ -224,6 +248,7 @@ def default_out(args: argparse.Namespace, pad_speed: tuple) -> Path:
         name += "_accelobs" if args.pad_accel_obs else ""
         name += {0: "", 1: "_guard", 2: "_guard2"}[args.landing_guard]
         name += f"_gains_{args.pid_gains}" if args.pid_gains else ""
+        name += "_filter" if args.pid_filter else ""
     else:
         folder = run_dir(args.model) / "eval"
         name = checkpoint_label(args.model) + ("_stochastic" if args.stochastic else "")
@@ -234,6 +259,10 @@ def default_out(args: argparse.Namespace, pad_speed: tuple) -> Path:
                                                     ("pps", args.pad_per_physics_step)) if flag)
     if args.pad_accel is not None:
         name += f"_accel{args.pad_accel[0]:g}-{args.pad_accel[1]:g}"
+    if args.sensor_level:
+        name += f"_sens-{args.sensor_level}"
+        if args.sensor_layers and set(args.sensor_layers) != set(SENSOR_LAYERS):
+            name += "-" + "-".join(layer for layer in SENSOR_LAYERS if layer in args.sensor_layers)
     return folder / f"{name}.csv"
 
 
@@ -254,6 +283,10 @@ def main() -> None:
             env_kwargs[flag] = True
     if args.pad_accel is not None:
         env_kwargs["pad_accel_range"] = tuple(args.pad_accel)
+    if args.sensor_level:
+        env_kwargs["sensor_level"] = args.sensor_level
+        env_kwargs["sensor_layers"] = tuple(args.sensor_layers or SENSOR_LAYERS)
+        env_kwargs["estimate_obs"] = args.pid_filter
     pad_speed = env_kwargs["pad_speed_range"]
     out = args.out or default_out(args, pad_speed)
     out.parent.mkdir(parents=True, exist_ok=True)

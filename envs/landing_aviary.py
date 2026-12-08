@@ -8,6 +8,8 @@ from gymnasium import spaces
 from gym_pybullet_drones.envs.BaseRLAviary import BaseRLAviary
 from gym_pybullet_drones.utils.enums import ActionType, DroneModel, ObservationType, Physics
 
+from envs.sensors import SENSOR_LAYERS, SENSOR_LEVELS, RelativePositionEstimator, SensorModel
+
 # Pad: flat box lying on the ground plane (metres)
 PAD_SIZE = 0.5
 PAD_HEIGHT = 0.05
@@ -88,6 +90,11 @@ class LandingAviary(BaseRLAviary):
                  relative_action_scale: float | None = None,
                  landing_guard: bool | int = False,
                  fast_speed_share: float | None = None,
+                 sensor_level: str | None = None,
+                 sensor_layers: tuple[str, ...] = SENSOR_LAYERS,
+                 marker_obs: bool = False,
+                 estimator_gain: float = 0.3,
+                 estimate_obs: bool = False,
                  ):
         self.EPISODE_LEN_SEC = episode_len_sec
         self.pad_speed_range = pad_speed_range  # m/s, sampled per episode; (0, 0) = static pad
@@ -119,7 +126,24 @@ class LandingAviary(BaseRLAviary):
         # The vehicle broadcasts its current acceleration (from stage accel on, like a datalink from a cooperative vehicle)
         self.pad_accel_obs = pad_accel_obs
         self.pad_acc = np.zeros(3)
-        self.obs_size = 12 + 3 * own_velocity_obs + 3 * (action_rate_limit is not None) + 3 * pad_accel_obs
+        # Stage cam (envs/sensors.py): the observation, the relative action and the landing guard use what the drone
+        # measures (camera, datalink, own velocity) instead of the true state. None = perfect information, as before.
+        # Reward and outcome keep using the true state: they are the referee, not something the drone senses.
+        self.sensor_level = sensor_level
+        self.sensor_layers = tuple(sensor_layers)
+        self.sensors: SensorModel | None = None
+        if sensor_level is not None:
+            level = SENSOR_LEVELS[sensor_level]
+            self.sensors = SensorModel(level, self.sensor_layers, 1.0 / ctrl_freq)
+            # The guard needs one position estimate that survives dropouts; the PID's filter uses the same estimator
+            self.estimator = RelativePositionEstimator(estimator_gain, level.cam_delay, 1.0 / ctrl_freq)
+        # Marker state in the observation (from stage cam on): is the marker seen now, and for how long it hasn't been
+        self.marker_obs = marker_obs
+        # The relative-position slots show the filter's estimate instead of the last camera fix: the PID's filter
+        # (cam_design.md), or run C for an agent. Only meaningful with the sensor model on.
+        self.estimate_obs = estimate_obs
+        self.obs_size = (12 + 3 * own_velocity_obs + 3 * (action_rate_limit is not None) + 3 * pad_accel_obs
+                         + 2 * marker_obs)
         self.pad_pos = np.array([0.0, 0.0, PAD_HEIGHT])  # centre of the pad's top surface
         self.pad_vel = np.zeros(3)
         # A landing only counts as "landed" under these limits. Training can make them stricter than the
@@ -210,6 +234,11 @@ class LandingAviary(BaseRLAviary):
         self.off_centre = False
         # The rate limiter starts from the drone's start velocity (0 from hover, ~ the pad's velocity when following)
         self.applied_cmd = start_vel.copy()
+        if self.sensors is not None:
+            # Own random stream, seeded from the episode's after every other draw, so the episode itself (start, vehicle)
+            # is the same with and without sensor noise. The sensors start in _computeObs, once the state is known.
+            self.sensor_rng = np.random.default_rng(int(self.np_random.integers(2**63)))
+            self.sensors_started = False
 
     def _housekeepingWithoutReload(self):
         # The parts of BaseAviary._housekeeping that step() relies on, without reloading the world.
@@ -287,6 +316,10 @@ class LandingAviary(BaseRLAviary):
         self.pad_vel = (speed + change) * self.pad_heading
         self.pad_acc = change / dt * self.pad_heading  # what the vehicle broadcasts: +-pad_accel, or 0 at its target
 
+    def _knownPadVelocity(self) -> np.ndarray:
+        # The vehicle's velocity as the drone knows it: from the datalink with the sensor model on, else exact
+        return self.pad_vel if self.sensors is None else self.sensors.pad_vel
+
     def _relativeToAbsolute(self, action: np.ndarray) -> np.ndarray:
         # Same action format as the library's VEL action, read as a correction on top of the pad's velocity (what a
         # flight stack's guidance layer does with the target's velocity from the datalink). Output: the library's
@@ -294,7 +327,7 @@ class LandingAviary(BaseRLAviary):
         a = np.asarray(action, dtype=float).reshape(4)
         norm = np.linalg.norm(a[0:3])
         correction = self.relative_action_scale * abs(a[3]) * (a[0:3] / norm if norm > 0 else np.zeros(3))
-        velocity = self.pad_vel + correction
+        velocity = self._knownPadVelocity() + correction
         speed = np.linalg.norm(velocity)
         if speed == 0:
             return np.zeros((1, 4))
@@ -310,7 +343,10 @@ class LandingAviary(BaseRLAviary):
         a = np.asarray(action, dtype=float).reshape(4)
         norm = np.linalg.norm(a[0:3])
         velocity = self.SPEED_LIMIT * abs(a[3]) * (a[0:3] / norm if norm > 0 else np.zeros(3))
-        relative = self._getDroneStateVector(0)[0:3] - self.pad_pos
+        if self.sensors is None:
+            relative = self._getDroneStateVector(0)[0:3] - self.pad_pos
+        else:
+            relative = -self.estimator.estimate  # what the drone believes; the true position would be cheating
         offset, height = float(np.linalg.norm(relative[0:2])), float(relative[2])
         cone = GUARD_SLOPE * max(0.0, offset - GUARD_RADIUS)
         if self.landing_guard == 2:
@@ -365,26 +401,48 @@ class LandingAviary(BaseRLAviary):
 
     def _computeObs(self) -> np.ndarray:
         state = self._getDroneStateVector(0)
-        rel_pos = self.pad_pos - state[0:3]
-        rel_vel = self.pad_vel - state[10:13]
+        rel_pos, pad_vel, own_vel, pad_acc = self.pad_pos - state[0:3], self.pad_vel, state[10:13], self.pad_acc
+        if self.sensors is not None:
+            rel_pos, pad_vel, own_vel, pad_acc = self._sense(state, rel_pos, own_vel)
+        rel_vel = pad_vel - own_vel
         rpy, ang_vel = state[7:10], state[13:16]
         parts = [rel_pos, rel_vel, rpy, ang_vel]
         if self.own_velocity_obs:
             # The drone's own velocity (ego-motion, what an IMU / optical flow gives), not a world position.
             # With it the policy can work out the pad's velocity: pad_vel = rel_vel + own_vel.
             # Appended last, so values 0-11 mean the same as in the 12-value observation.
-            parts.append(state[10:13])
+            parts.append(own_vel)
         if self.action_rate_limit is not None:
             # With the limiter, what the drone does depends on the command applied last step, so the policy has to
             # see it (Markov property). Appended last, so the earlier values keep their meaning.
             # With relative actions it is shown in the same frame as the action (relative to the pad).
             relative = self.relative_action_scale is not None
-            parts.append(self.applied_cmd - self.pad_vel if relative else self.applied_cmd)
+            parts.append(self.applied_cmd - pad_vel if relative else self.applied_cmd)
         if self.pad_accel_obs:
             # The pad's acceleration can't be inferred from one snapshot; without it a braking vehicle is only noticed
             # once the relative velocity has already built up. Appended last, so the earlier values keep their meaning.
-            parts.append(self.pad_acc)
+            parts.append(pad_acc)
+        if self.marker_obs:
+            # Without these the policy can't tell a fresh camera fix from one held for a second
+            visible = self.sensors.marker_visible if self.sensors is not None else True
+            age = self.sensors.time_since_detection if self.sensors is not None else 0.0
+            parts.append(np.array([float(visible), min(age, 1.0)]))
         return np.hstack(parts).reshape(1, self.obs_size).astype(np.float32)
+
+    def _sense(self, state: np.ndarray, rel_pos: np.ndarray, own_vel: np.ndarray) -> tuple:
+        # Called once per control step (and once on reset) by the library, right after the physics
+        rotation = np.array(p.getMatrixFromQuaternion(state[3:7])).reshape(3, 3)
+        down_axis = -rotation[:, 2]  # the camera looks along the drone's body axis, so it tilts with the drone
+        if not self.sensors_started:
+            self.sensors.reset(self.sensor_rng, rel_pos, self.pad_vel, self.pad_acc, own_vel, down_axis)
+            self.estimator.reset(self.sensors.rel_pos)
+            self.sensors_started = True
+        else:
+            self.sensors.update(rel_pos, self.pad_vel, self.pad_acc, own_vel, down_axis)
+            self.estimator.update(self.sensors.pad_vel - self.sensors.own_vel,
+                                  self.sensors.rel_pos if self.sensors.fresh else None)
+        rel_pos = self.estimator.estimate.copy() if self.estimate_obs else self.sensors.rel_pos
+        return rel_pos, self.sensors.pad_vel, self.sensors.own_vel, self.sensors.pad_acc
 
     def _computeReward(self) -> float:
         # The library calls this first after each step, so the outcome is decided here
@@ -457,8 +515,15 @@ class LandingAviary(BaseRLAviary):
             "off_centre": self.off_centre,
             "distance": self.prev_dist,
             **({"guard_clipped": self.guard_clipped} if self.landing_guard else {}),
+            **(self._sensorInfo() if self.sensors is not None and self.sensors_started else {}),
             **{f"reward/{name}": value for name, value in self.reward_terms.items()},
         }
+
+    def _sensorInfo(self) -> dict:
+        # How good the drone's picture is: marker seen this step, and the estimate's horizontal error (m)
+        true_rel_pos = self.pad_pos - self._getDroneStateVector(0)[0:3]
+        return {"marker_visible": self.sensors.marker_visible,
+                "estimate_error": float(np.linalg.norm((self.estimator.estimate - true_rel_pos)[0:2]))}
 
     @staticmethod
     def _zeroRewardTerms() -> dict[str, float]:
