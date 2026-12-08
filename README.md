@@ -5,9 +5,11 @@ compared with a hand-tuned PID controller under identical conditions: same obser
 same safety layer, same seeds.
 
 <p align="center">
-  <img src="assets/landing_run8.gif" alt="PPO agent landing softly on a pad moving at 0.34 m/s" width="640">
+  <img src="assets/landing_run20_forest.gif" alt="PPO agent landing on an RC truck driving at 15 to 25 km/h, five landings" width="560">
 </p>
-<p align="center"><em>The final stage-slow agent (run 8) landing on a pad moving at 0.34 m/s: 0.06 m/s touchdown, 1.3 cm from the centre.</em></p>
+<p align="center"><em>The final stage-fast agent (run 20) landing on a vehicle driving at 15, 18, 21, 23 and 25 km/h:
+about 0.1 m/s touchdown, within 2 cm of the centre, in under 3 s. Rendered in Blender from the logged simulation
+poses; the truck and forest are decoration, the pad is the simulated 0.5 m platform.</em></p>
 
 ## Results
 
@@ -15,7 +17,32 @@ A landing counts as successful when the touchdown speed is below 0.5 m/s and the
 centre. Policies are deterministic. Settings (PID gains, agent checkpoints) are chosen on validation seeds 500-599 only;
 test seeds are fresh and run once.
 
+### Stage fast: vehicle at a constant 4-25 km/h (final)
+
+The pad is a vehicle driving straight at 4-6.94 m/s (15-25 km/h) with air drag; the drone starts already flying along
+with it. Both controllers go through the same rate limiter and the same landing guard (descend only when lined up
+above the pad, and slowly near it). The agent is run 20, trained with three seeds (tests on seeds 220000-239999);
+the PID ran on the same seeds as each agent seed (20,000 episodes).
+
+| Controller | Failures | Touchdown speed (median / max) | Offset from centre (median / max) | Time to land (median) |
+|------------|----------|--------------------------------|-----------------------------------|-----------------------|
+| PPO (run 20, 3 seeds) | 2 / 30,000 | 0.11 / 0.38 m/s | 1.6 / 10.9 cm | **2.8 s** |
+| PID baseline | **0 / 20,000** | 0.11 / **0.25** m/s | 1.5 / **5.2** cm | 7.5 s |
+
+Practically as safe as the PID (the two failures are soft landings just over the 10 cm line, at 24-25 km/h; the
+difference is not statistically significant) and about 2.7x faster, just as soft and precise in the typical case. The
+PID keeps the tighter worst case and is the only one with zero failures. The agent relies on its safety layers: its
+own commands are close to bang-bang, and the rate limiter and the landing guard smooth them in almost every step.
+
+At the Crazyflie's top speed (up to 30 km/h, runs 14-19) the agent kept a ~0.1% tail of failures on every training
+seed (tilt close to the drone's limit), while the PID had 0 / 20,000. There the PID is the right tool; the top speed
+was lowered to 25 km/h, with fresh training, validation and test seeds.
+
 ### Stage slow: pad moving in a straight line at 0.2-0.5 m/s (final)
+
+<p align="center">
+  <img src="assets/landing_run8.gif" alt="PPO agent landing softly on a pad moving at 0.34 m/s" width="480">
+</p>
 
 10,000 test episodes per controller. The agent is run 8, trained with three seeds (30,000 episodes in total,
 seeds 40000-59999); the PID was run on seeds 40000-49999.
@@ -33,15 +60,11 @@ The PID still has the tighter worst case (max touchdown speed and offset).
 100 test episodes (seeds 1000-1099): PPO 100% (touchdown 0.18 m/s, offset 2.9 cm, 2.7 s), PID 100%
 (0.15 m/s, 1.6 cm, 8.8 s).
 
-### Stages accel and fast: vehicle at up to 30 km/h (in progress)
+### Stage accel: vehicle with random speed changes (first attempt)
 
-Stage accel (first attempt): the pad is a vehicle driving at 4-8.33 m/s (up to 30 km/h) with air drag, changing speed at
-1-2 m/s² every few seconds; the drone starts already flying along with it. On validation seeds the PID (re-tuned for
-this stage) lands 91% in 10.5 s, the best agent 77% in 3.8 s (mostly missing by more than 10 cm). The random speed
-changes turned out to be unrealistic: a cooperative vehicle that sends its data to the drone would simply hold its
-speed while the drone lands, and real systems follow and land when it is safe. Stage fast therefore uses a constant
-speed, where the agent's real weakness shows (precision at high speed: 86% vs the PID's 100%). Stage road adds a
-realistic road route (braking for a bend and accelerating out).
+The vehicle changed speed at 1-2 m/s² every few seconds. On validation seeds the PID (re-tuned for this stage) landed
+91% in 10.5 s, the best agent 77% in 3.8 s. The random speed changes turned out to be unrealistic: a cooperative
+vehicle that sends its data to the drone would simply hold its speed while the drone lands. Stage fast replaced it.
 
 ### What made the difference
 
@@ -131,10 +154,10 @@ Run names are `<run number>_<stage>[_<tag>]` (e.g. `08_slow_soft`, `14_fast`).
 - [x] static: landing on a static pad
 - [x] PID baseline on the same seeds
 - [x] slow: pad moving in a straight line at constant speed (as safe as the PID, softer, more precise and 3x faster)
-- [x] accel: fast vehicle (up to 30 km/h) with random speed changes (first attempt, replaced by D and E)
-- [ ] fast: fast vehicle at a constant speed (in progress)
-- [ ] road: road route: braking for a bend, accelerating out; land when it is safe
-- [ ] cam: camera-based relative position (marker detection with realistic noise, delay and dropouts)
+- [x] accel: fast vehicle (up to 30 km/h) with random speed changes (first attempt, replaced by stage fast)
+- [x] fast: vehicle at a constant 4-25 km/h with a landing guard (practically as safe as the PID, 2.7x faster)
+- [ ] cam: camera-based relative position (marker detection with realistic noise, delay and dropouts; in progress)
+- [ ] road: road route: braking for a bend, accelerating out (video footage only, if time is left)
 - [ ] ship: ship deck (heave / pitch / roll, waiting for a calm window)
 - [ ] Future work: wind and wake turbulence, learning from pixels end-to-end
 
