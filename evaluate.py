@@ -91,17 +91,26 @@ def parse_args() -> argparse.Namespace:
 class AgentPolicy:
     # Same reset/act interface as PIDLander, so both run through the exact same episode loop
 
-    def __init__(self, model: PPO, deterministic: bool, normalizer=None):
+    def __init__(self, model: PPO, deterministic: bool, normalizer=None, frame_stack: int = 1):
         self.model = model
         self.deterministic = deterministic
         self.normalizer = normalizer  # the training run's VecNormalize statistics (frozen), or None
+        self.frame_stack = frame_stack
+        self.stack = None
 
     def reset(self) -> None:
-        pass
+        self.stack = None
 
     def act(self, obs):
         if self.normalizer is not None:
             obs = self.normalizer.normalize_obs(obs)
+        if self.frame_stack > 1:
+            # Same as SB3's VecFrameStack: zeros at the start of an episode, newest observation last
+            if self.stack is None:
+                self.stack = np.zeros((*obs.shape[:-1], obs.shape[-1] * self.frame_stack), dtype=obs.dtype)
+            self.stack = np.roll(self.stack, -obs.shape[-1], axis=-1)
+            self.stack[..., -obs.shape[-1]:] = obs
+            obs = self.stack
         action, _ = self.model.predict(obs, deterministic=self.deterministic)
         return action
 
@@ -216,7 +225,8 @@ def load_agent(model: Path, deterministic: bool) -> AgentPolicy:
         with open(stats, "rb") as file:
             normalizer = pickle.load(file)
         normalizer.training = False  # frozen: evaluation must not change the statistics
-    return AgentPolicy(PPO.load(model, device="cpu"), deterministic, normalizer)
+    return AgentPolicy(PPO.load(model, device="cpu"), deterministic, normalizer,
+                       training_config(model).get("frame_stack", 1))
 
 
 def make_policy(args: argparse.Namespace, env: LandingAviary) -> AgentPolicy | PIDLander:

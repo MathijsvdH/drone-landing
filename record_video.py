@@ -142,6 +142,7 @@ def main() -> None:
                 truck = add_scenery(env, seed)
             else:
                 obs, _ = reset_with_floor(env, seed)
+            policy.reset()  # a frame-stacking agent must not carry the last episode's observations over
             pad = f"pad {np.linalg.norm(env.pad_vel):.2f} m/s"
             while True:
                 t = env.step_counter / env.PYB_FREQ

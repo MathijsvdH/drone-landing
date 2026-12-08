@@ -17,8 +17,9 @@ from pathlib import Path
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback, CallbackList, CheckpointCallback
 from stable_baselines3.common.env_util import make_vec_env
-from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize
+from stable_baselines3.common.vec_env import SubprocVecEnv, VecFrameStack, VecNormalize
 
+from envs.sensors import SENSOR_LAYERS, SENSOR_LEVELS
 from envs.landing_aviary import (BAD_LANDING_PENALTY, LANDING_REWARD, MAX_TOUCHDOWN_OFFSET, MAX_TOUCHDOWN_SPEED,
                                  LandingAviary)
 
@@ -38,7 +39,13 @@ class EpisodeStatsCallback(BaseCallback):
             if "guard_clipped" in info:  # landing guard on: count the steps where it had to slow the descent
                 self.sums[i]["guard_steps"] += float(info["guard_clipped"])
                 self.sums[i]["steps"] += 1.0
+            if "marker_visible" in info:  # sensor model on: how often the camera had a fix
+                self.sums[i]["seen_steps"] += float(info["marker_visible"])
+                self.sums[i]["sensor_steps"] += 1.0
             if done:
+                if self.sums[i].get("sensor_steps"):
+                    self.logger.record_mean("sensors/marker_seen_share",
+                                            self.sums[i].pop("seen_steps") / self.sums[i].pop("sensor_steps"))
                 if self.sums[i].get("steps"):  # .get: a defaultdict lookup would add the key (and log it) when off
                     self.logger.record_mean("guard/clipped_share", self.sums[i].pop("guard_steps") / self.sums[i].pop("steps"))
                 for key, total in self.sums[i].items():
@@ -164,6 +171,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--fast-speed-share", type=float, default=None,
                         help="training only: this share of episodes draws the pad speed from the top quarter of the "
                              "range (run 18); evaluation stays uniform")
+    parser.add_argument("--sensor-level", choices=SENSOR_LEVELS, default=None,
+                        help="stage cam: the drone sees measured instead of true values (envs/sensors.py); default = "
+                             "perfect information")
+    parser.add_argument("--sensor-layers", nargs="+", choices=SENSOR_LAYERS, default=list(SENSOR_LAYERS),
+                        help="which sensors are imperfect (default all three)")
+    parser.add_argument("--marker-obs", action=argparse.BooleanOptionalAction, default=False,
+                        help="append marker visible (0/1) and time since the last detection: 2 values (stage cam)")
+    parser.add_argument("--frame-stack", type=int, default=1,
+                        help="the policy sees the last N observations side by side (memory without an LSTM); "
+                             "evaluate.py stacks the same way")
     parser.add_argument("--normalize-obs", action=argparse.BooleanOptionalAction, default=False,
                         help="scale each observation value by its running mean / std (VecNormalize); the statistics "
                              "are saved next to every checkpoint and used by evaluation")
@@ -201,7 +218,10 @@ def main() -> None:
                   "pad_accel_obs": args.pad_accel_obs,
                   "relative_action_scale": args.relative_action_scale,
                   "landing_guard": args.landing_guard,
-                  "fast_speed_share": args.fast_speed_share}
+                  "fast_speed_share": args.fast_speed_share,
+                  "sensor_level": args.sensor_level,
+                  "sensor_layers": tuple(args.sensor_layers),
+                  "marker_obs": args.marker_obs}
     # env_kwargs and the commit are a record of exactly what was trained; evaluate.py reads the flat keys
     config = {**vars(args), "env_kwargs": env_kwargs, "git_commit": git_commit(),
               "omp_num_threads": os.environ["OMP_NUM_THREADS"]}
@@ -219,6 +239,10 @@ def main() -> None:
         # Stage accel: own velocity reaches ~8 m/s while the relative position that decides a landing is ~0.3 m, so the
         # raw inputs differ ~15x in scale. Rewards stay raw: the reward is the thing we compare between runs.
         env = VecNormalize(env, norm_obs=True, norm_reward=False, clip_obs=10.0, gamma=args.gamma)
+    if args.frame_stack > 1:
+        # Stage cam: with a held camera fix one snapshot can't show how the pad is moving or how stale the fix is;
+        # the last N observations can. Stacked after normalising, along the value axis (oldest first)
+        env = VecFrameStack(env, n_stack=args.frame_stack)
 
     model = PPO("MlpPolicy", env,
                 learning_rate=args.learning_rate,
