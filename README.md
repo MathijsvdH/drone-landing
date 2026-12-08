@@ -5,11 +5,11 @@ compared with a hand-tuned PID controller under identical conditions: same obser
 same safety layer, same seeds.
 
 <p align="center">
-  <img src="assets/landing_run20_forest.gif" alt="PPO agent landing on an RC truck driving at 15 to 25 km/h, five landings" width="560">
+  <img src="assets/landing_run20_forest.webp" alt="PPO agent landing on an RC truck driving at 15 to 25 km/h, five landings" width="800">
 </p>
 <p align="center"><em>The final stage-fast agent (run 20) landing on a vehicle driving at 15, 18, 21, 23 and 25 km/h:
-about 0.1 m/s touchdown, within 2 cm of the centre, in under 3 s. Rendered in Blender from the logged simulation
-poses; the truck and forest are decoration, the pad is the simulated 0.5 m platform.</em></p>
+about 0.1 m/s touchdown, within 2 cm of the centre, in under 3.1 s (test seeds). Rendered in Blender from the logged
+simulation poses; the truck and forest are decoration, the pad is the simulated 0.5 m platform.</em></p>
 
 ## Results
 
