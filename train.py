@@ -181,6 +181,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--frame-stack", type=int, default=1,
                         help="the policy sees the last N observations side by side (memory without an LSTM); "
                              "evaluate.py stacks the same way")
+    parser.add_argument("--init-model", type=Path, default=None,
+                        help="fine-tune: start from this trained model's weights instead of a random policy (its "
+                             "observation must match the task's); --timesteps then counts the extra steps")
     parser.add_argument("--normalize-obs", action=argparse.BooleanOptionalAction, default=False,
                         help="scale each observation value by its running mean / std (VecNormalize); the statistics "
                              "are saved next to every checkpoint and used by evaluation")
@@ -225,7 +228,7 @@ def main() -> None:
     # env_kwargs and the commit are a record of exactly what was trained; evaluate.py reads the flat keys
     config = {**vars(args), "env_kwargs": env_kwargs, "git_commit": git_commit(),
               "omp_num_threads": os.environ["OMP_NUM_THREADS"]}
-    (run_dir / "config.json").write_text(json.dumps(config, indent=2))
+    (run_dir / "config.json").write_text(json.dumps(config, indent=2, default=str))  # default=str: Path values
 
     # Each env gets seed + i, so the whole run is reproducible from --seed
     env = make_vec_env(LandingAviary,
@@ -244,16 +247,23 @@ def main() -> None:
         # the last N observations can. Stacked after normalising, along the value axis (oldest first)
         env = VecFrameStack(env, n_stack=args.frame_stack)
 
-    model = PPO("MlpPolicy", env,
-                learning_rate=args.learning_rate,
-                n_steps=args.n_steps,
-                batch_size=args.batch_size,
-                n_epochs=args.n_epochs,
-                gamma=args.gamma,
-                seed=args.seed,
-                device="cpu",  # small MLP policy: CPU is faster than GPU transfer overhead
-                tensorboard_log=str(run_dir),
-                verbose=1)
+    hyperparameters = {"learning_rate": args.learning_rate, "n_steps": args.n_steps, "batch_size": args.batch_size,
+                       "n_epochs": args.n_epochs, "gamma": args.gamma}
+    if args.init_model:
+        # Stage cam: a policy that already lands with clean data only has to adapt to noisy data, instead of learning
+        # to land from scratch while half of its observations are stale (run 22). The explicit hyperparameters
+        # replace the saved ones, so the config records what was really used; the policy's exploration noise (log std)
+        # continues from where the model ended
+        model = PPO.load(args.init_model, env=env, device="cpu", tensorboard_log=str(run_dir), verbose=1,
+                         custom_objects=hyperparameters)
+        model.set_random_seed(args.seed)
+    else:
+        model = PPO("MlpPolicy", env,
+                    **hyperparameters,
+                    seed=args.seed,
+                    device="cpu",  # small MLP policy: CPU is faster than GPU transfer overhead
+                    tensorboard_log=str(run_dir),
+                    verbose=1)
 
     checkpoints = CheckpointCallback(save_freq=max(args.checkpoint_freq // args.n_envs, 1),
                                      save_path=str(run_dir / "checkpoints"),
