@@ -1,0 +1,59 @@
+{
+  "preset": "slow",
+  "timesteps": 5000000,
+  "seed": 1,
+  "n_envs": 8,
+  "run_name": "08_slow_soft_seed1",
+  "pad_speed": [
+    0.2,
+    0.5
+  ],
+  "own_velocity_obs": true,
+  "train_touchdown_speed": 0.35,
+  "train_touchdown_offset": 0.07,
+  "action_rate_limit": 0.08,
+  "landing_reward_edge": 50.0,
+  "landing_speed_reward_edge": 50.0,
+  "bad_landing_penalty": -20.0,
+  "speed_limit": 1.0,
+  "drag": false,
+  "start_following": false,
+  "pad_per_physics_step": false,
+  "pad_accel": null,
+  "pad_accel_obs": false,
+  "checkpoint_freq": 100000,
+  "learning_rate": 0.0003,
+  "n_steps": 2048,
+  "batch_size": 64,
+  "n_epochs": 10,
+  "gamma": 0.99,
+  "env_kwargs": {
+    "pad_speed_range": [
+      0.2,
+      0.5
+    ],
+    "own_velocity_obs": true,
+    "touchdown_speed_limit": 0.35,
+    "touchdown_offset_limit": 0.07,
+    "action_rate_limit": 0.08,
+    "landing_reward_edge": 50.0,
+    "landing_speed_reward_edge": 50.0,
+    "bad_landing_penalty": -20.0,
+    "speed_limit": 1.0,
+    "drag": false,
+    "start_following": false,
+    "pad_per_physics_step": false,
+    "pad_accel_range": null,
+    "pad_accel_obs": false
+  },
+  "git_commit": "c72c74f-dirty",
+  "omp_num_threads": "1",
+  "renamed_2026-11-30": {
+    "run_name": "run8_seed1",
+    "preset": "stage2"
+  },
+  "renamed_2026-12-02": {
+    "run_name": "B08_soft_seed1",
+    "preset": "B"
+  }
+}
