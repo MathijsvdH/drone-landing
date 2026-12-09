@@ -62,6 +62,8 @@ def parse_args() -> argparse.Namespace:
                              "robustness test. Default: the model's own setting (perfect information before run 22)")
     parser.add_argument("--pid-filter", action="store_true",
                         help="PID with --sensor-level: steer on the filtered position estimate, not the last camera fix")
+    parser.add_argument("--estimator-gain", type=float, default=None,
+                        help="with --sensor-level: gain of the position filter (guard and --pid-filter); default 0.3")
     parser.add_argument("--sensor-layers", nargs="+", choices=SENSOR_LAYERS, default=None,
                         help="which sensors are imperfect (default all three); to see which one hurts")
     parser.add_argument("--stochastic", action="store_true", help="sample actions instead of taking the mean")
@@ -81,6 +83,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--pad-accel-obs is only for --pid; an agent's observation comes from its config.json")
     if args.pid_filter and not (args.pid and args.sensor_level):
         parser.error("--pid-filter is for --pid with --sensor-level")
+    if args.estimator_gain is not None and not args.sensor_level:
+        parser.error("--estimator-gain needs --sensor-level")
     if args.sensor_layers and not args.sensor_level:
         parser.error("--sensor-layers needs --sensor-level")
     if args.gui and args.workers > 1:
@@ -273,6 +277,8 @@ def default_out(args: argparse.Namespace, pad_speed: tuple) -> Path:
         name += f"_sens-{args.sensor_level}"
         if args.sensor_layers and set(args.sensor_layers) != set(SENSOR_LAYERS):
             name += "-" + "-".join(layer for layer in SENSOR_LAYERS if layer in args.sensor_layers)
+        if args.estimator_gain is not None:
+            name += f"_egain{args.estimator_gain:g}"
     return folder / f"{name}.csv"
 
 
@@ -297,6 +303,8 @@ def main() -> None:
         env_kwargs["sensor_level"] = args.sensor_level
         env_kwargs["sensor_layers"] = tuple(args.sensor_layers or SENSOR_LAYERS)
         env_kwargs["estimate_obs"] = args.pid_filter
+        if args.estimator_gain is not None:
+            env_kwargs["estimator_gain"] = args.estimator_gain
     pad_speed = env_kwargs["pad_speed_range"]
     out = args.out or default_out(args, pad_speed)
     out.parent.mkdir(parents=True, exist_ok=True)

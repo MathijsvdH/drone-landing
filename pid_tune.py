@@ -10,6 +10,7 @@ from pathlib import Path
 import pandas as pd
 
 from envs.landing_aviary import LandingAviary
+from envs.sensors import SENSOR_LEVELS
 from evaluate import run_episode
 from pid_baseline import PIDLander
 
@@ -20,7 +21,7 @@ ACCEL_ENV = {"pad_speed_range": (4.0, 8.33), "speed_limit": 10.0, "drag": True, 
               "pad_per_physics_step": True, "pad_accel_range": (1.0, 2.0), "own_velocity_obs": True,
               "action_rate_limit": 0.08, "pad_accel_obs": True}
 FAST_ENV = {k: v for k, v in ACCEL_ENV.items() if k != "pad_accel_range"}  # constant speed (preset fast)
-STAGE_ENV = {"accel": ACCEL_ENV, "fast": FAST_ENV}
+STAGE_ENV = {"accel": ACCEL_ENV, "fast": FAST_ENV, "cam": {**FAST_ENV, "estimate_obs": True}}
 GRID_ACCEL = {
     "kp": [2.4, 3.6, 4.8],  # first sweep: 1.2 < 2.4 (40% vs 56% averaged over the grid)
     "ki": [0.5, 1.0],  # needed again at speed (drag + the inner loop's velocity lag); first sweep: 0 -> 7%, 2 overshoots
@@ -34,7 +35,19 @@ GRID_FAST = {
     "ki": [0.0, 0.5, 1.0],
     "align_radius": [0.15, 0.3],
 }
-GRIDS = {"accel": GRID_ACCEL, "fast": GRID_FAST}
+# cam: stage fast with the sensor model; the PID steers on the filter's estimate (--pid-filter). New knobs: a faster
+# descent spends less time dead-reckoning through the blind last 30 cm (the PID's estimate drifted ~9 cm there in the
+# first smoke test), and the filter gain trades camera noise (low gain) against drift (high gain).
+GRID_CAM = {
+    "kp": [1.2, 2.4],  # lower KP amplifies the camera noise less
+    "ki": [0.0, 1.0],
+    "align_radius": [0.15, 0.3],
+    "min_descent": [0.15, 0.3, 0.5],  # m/s near the pad (default 0.15)
+    "descent_gain": [0.6, 1.5],  # descent speed per metre of height (default 0.6)
+    "estimator_gain": [0.1, 0.3, 0.6],  # env setting: share of the way to each camera fix
+}
+GRIDS = {"accel": GRID_ACCEL, "fast": GRID_FAST, "cam": GRID_CAM}
+ENV_PARAMS = {"estimator_gain"}  # grid keys that set the environment, not the PID
 
 
 def parse_args() -> argparse.Namespace:
@@ -47,14 +60,17 @@ def parse_args() -> argparse.Namespace:
                         help="override the stage's vehicle speed range (m/s), e.g. 4 5.56 for a 14-20 km/h vehicle")
     parser.add_argument("--landing-guard", type=int, default=0, choices=[0, 1, 2],
                         help="tune through the landing guard (the same safety layer the agent flies with)")
+    parser.add_argument("--sensor-level", choices=SENSOR_LEVELS, default=None,
+                        help="stage cam: noise level of the sensor model (needed with --stage cam)")
     parser.add_argument("--out", type=Path, default=None, help="default: results/pid/val/tune_<stage>.csv")
     return parser.parse_args()
 
 
 def evaluate_config(job: tuple[dict, int, int, dict]) -> list[dict]:
     params, seed, episodes, env_kwargs = job
-    env = LandingAviary(**env_kwargs)
-    policy = PIDLander(speed_limit=env.SPEED_LIMIT, dt=env.CTRL_TIMESTEP, feedforward=True, **params)
+    env = LandingAviary(**env_kwargs, **{k: v for k, v in params.items() if k in ENV_PARAMS})
+    gains = {k: v for k, v in params.items() if k not in ENV_PARAMS}
+    policy = PIDLander(speed_limit=env.SPEED_LIMIT, dt=env.CTRL_TIMESTEP, feedforward=True, **gains)
     rows = [{**params, **run_episode(env, policy, seed + i, gui=False)} for i in range(episodes)]
     env.close()
     return rows
@@ -69,6 +85,11 @@ def main() -> None:
         env_kwargs["pad_speed_range"] = tuple(args.pad_speed)
         name += f"_pad{args.pad_speed[0]:g}-{args.pad_speed[1]:g}"
     name += {0: "", 1: "_guard", 2: "_guard2"}[args.landing_guard]
+    if args.stage == "cam":
+        if not args.sensor_level:
+            raise SystemExit("--stage cam needs --sensor-level")
+        env_kwargs["sensor_level"] = args.sensor_level
+        name += f"_sens-{args.sensor_level}"
     args.out = args.out or Path(f"results/pid/val/tune_{name}.csv")
     configs = [dict(zip(grid, values)) for values in itertools.product(*grid.values())]
     with Pool(args.workers) as pool:
