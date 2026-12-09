@@ -26,7 +26,18 @@ PID_GAINS = {
     "accel": {"kp": 2.4, "ki": 1.0, "accel_lead": 0.0, "align_radius": 0.15},
     # fast: the same vehicle at a constant speed. 100% in ~7.5 s (accel's gains: 100% in 8.7 s); 2026-12-01, tune_fast.csv
     "fast": {"kp": 2.4, "ki": 1.0, "align_radius": 0.3},
+    # cam: stage fast (25 km/h, guard v2) with the sensor model, steering on the filter's estimate (--pid-filter). Per
+    # noise level, tuned with pid_tune.py --stage cam on 500-599 (2026-12-09). KI is essential (without it 0-1%: it
+    # cancels the per-episode velocity bias the feedforward passes on); a constant 0.5 m/s descent (min = max) spends
+    # less time dead-reckoning in the blind zone. Filter gain (evaluate.py --estimator-gain): mild 0.3, realistic and
+    # harsh 0.6. Ties between descent_gain 0.6 and 1.5 (identical when min_descent = max_descent) -> 0.6.
+    "cam_mild": {"kp": 2.4, "ki": 1.0, "align_radius": 0.3, "min_descent": 0.5, "descent_gain": 0.6},  # 100%, 6.3 s
+    "cam_realistic": {"kp": 2.4, "ki": 1.0, "align_radius": 0.3, "min_descent": 0.5, "descent_gain": 0.6},  # 94%, 6.3 s
+    "cam_harsh": {"kp": 2.4, "ki": 1.0, "align_radius": 0.3, "min_descent": 0.3, "descent_gain": 1.5},  # 36%, 6.6 s
 }
+# The filter gain each controller flies with per sensor level (chosen on 500-599; run 20's guard and the PID's filter)
+CAM_ESTIMATOR_GAIN = {"pid": {"mild": 0.3, "realistic": 0.6, "harsh": 0.6},
+                      "run20": {"mild": 1.0, "realistic": 0.3, "harsh": 0.1}}
 
 
 class PID:

@@ -60,10 +60,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sensor-level", choices=SENSOR_LEVELS, default=None,
                         help="stage cam: measured instead of true state (envs/sensors.py); for agents too, as a "
                              "robustness test. Default: the model's own setting (perfect information before run 22)")
-    parser.add_argument("--pid-filter", action="store_true",
-                        help="PID with --sensor-level: steer on the filtered position estimate, not the last camera fix")
+    parser.add_argument("--filter-obs", "--pid-filter", dest="filter_obs", action="store_true",
+                        help="with --sensor-level: the position slots show the filter's estimate instead of the last "
+                             "camera fix (the PID's filter; for an agent design run C, same information as the PID)")
     parser.add_argument("--estimator-gain", type=float, default=None,
-                        help="with --sensor-level: gain of the position filter (guard and --pid-filter); default 0.3")
+                        help="with --sensor-level: gain of the position filter (guard and --filter-obs); default 0.3")
     parser.add_argument("--sensor-layers", nargs="+", choices=SENSOR_LAYERS, default=None,
                         help="which sensors are imperfect (default all three); to see which one hurts")
     parser.add_argument("--stochastic", action="store_true", help="sample actions instead of taking the mean")
@@ -81,8 +82,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--landing-guard is only for --pid; an agent's guard setting comes from its config.json")
     if args.pad_accel_obs and not args.pid:
         parser.error("--pad-accel-obs is only for --pid; an agent's observation comes from its config.json")
-    if args.pid_filter and not (args.pid and args.sensor_level):
-        parser.error("--pid-filter is for --pid with --sensor-level")
+    if args.filter_obs and not args.sensor_level:
+        parser.error("--filter-obs needs --sensor-level")
     if args.estimator_gain is not None and not args.sensor_level:
         parser.error("--estimator-gain needs --sensor-level")
     if args.sensor_layers and not args.sensor_level:
@@ -262,10 +263,10 @@ def default_out(args: argparse.Namespace, pad_speed: tuple) -> Path:
         name += "_accelobs" if args.pad_accel_obs else ""
         name += {0: "", 1: "_guard", 2: "_guard2"}[args.landing_guard]
         name += f"_gains_{args.pid_gains}" if args.pid_gains else ""
-        name += "_filter" if args.pid_filter else ""
+        name += "_filter" if args.filter_obs else ""
     else:
         folder = run_dir(args.model) / "eval"
-        name = checkpoint_label(args.model) + ("_stochastic" if args.stochastic else "")
+        name = checkpoint_label(args.model) + ("_stochastic" if args.stochastic else "") + ("_filter" if args.filter_obs else "")
     name += f"_seed{args.seed}_n{args.episodes}"
     if args.pid or args.pad_speed is not None:  # the PID has no task of its own, so its pad speed is always named
         name += f"_pad{pad_speed[0]:g}-{pad_speed[1]:g}"
@@ -302,7 +303,7 @@ def main() -> None:
     if args.sensor_level:
         env_kwargs["sensor_level"] = args.sensor_level
         env_kwargs["sensor_layers"] = tuple(args.sensor_layers or SENSOR_LAYERS)
-        env_kwargs["estimate_obs"] = args.pid_filter
+        env_kwargs["estimate_obs"] = args.filter_obs
         if args.estimator_gain is not None:
             env_kwargs["estimator_gain"] = args.estimator_gain
     pad_speed = env_kwargs["pad_speed_range"]
