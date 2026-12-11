@@ -29,6 +29,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--pretty", action="store_true",
                         help="demo look: full-size truck with the pad on its roof, road, trees, sky (visual only)")
     parser.add_argument("--camera", choices=["chase", "wide", "pip"], default="chase", help="with --pretty")
+    parser.add_argument("--pid-gains", choices=PID_GAINS, default=None,
+                        help="with --right pid: these gains instead of the left model's stage gains (e.g. road)")
+    # Task settings added after the model was trained, applied to both sides (evaluate.py has the same flags)
+    parser.add_argument("--road-route", action="store_true", help="stage road: straights and bends")
+    parser.add_argument("--strict-guard", action="store_true", help="the guard's limit also holds after the rate limiter")
     return parser.parse_args()
 
 
@@ -77,10 +82,14 @@ def main() -> None:
     # Each side gets the settings it was trained with (its own observation); the task itself must be the same.
     # The PID flies the left model's task with the left model's observation.
     left_kwargs = training_env_kwargs(args.left)
-    stage = training_config(args.left).get("preset")  # stage of the left model, for the PID's gains
+    stage = args.pid_gains or training_config(args.left).get("preset")  # for the PID's gains
+    for flag in ("road_route", "strict_guard"):
+        if getattr(args, flag):
+            left_kwargs[flag] = True
     # The PID gives absolute velocity commands with its own feedforward, so it never uses relative actions
     right_kwargs = ({**left_kwargs, "relative_action_scale": None} if str(args.right) == "pid"
-                    else training_env_kwargs(args.right))
+                    else {**training_env_kwargs(args.right),
+                          **{flag: True for flag in ("road_route", "strict_guard") if getattr(args, flag)}})
     interface_keys = {"own_velocity_obs", "pad_accel_obs", "relative_action_scale"}  # what a policy sees and outputs
     if {k: v for k, v in left_kwargs.items() if k not in interface_keys} != \
             {k: v for k, v in right_kwargs.items() if k not in interface_keys}:

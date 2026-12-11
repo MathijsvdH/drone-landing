@@ -42,6 +42,9 @@ def parse_args() -> argparse.Namespace:
     # 0.6 for both controllers, as in the stage cam test (docs/experiments.md 2026-12-09)
     parser.add_argument("--estimator-gain", type=float, default=0.6)
     # Dev seeds only (docs/autopilot.md): videos must not touch the test ranges
+    parser.add_argument("--strict-guard", action="store_true", help="the guard's limit also holds after the rate limiter")
+    parser.add_argument("--guard-descent-scale", type=float, default=1.0,
+                        help="multiply the descent the guard allows (the cam test of 2026-12-11 used 1.5 with --strict-guard)")
     parser.add_argument("--seeds", type=int, nargs="+", default=[2000, 2001, 2002])
     parser.add_argument("--out", type=Path, default=None)
     return parser.parse_args()
@@ -168,10 +171,14 @@ def main() -> None:
     env_kwargs = training_env_kwargs(args.model)
     if args.pid:
         env_kwargs["relative_action_scale"] = None  # the PID gives absolute velocity commands, as in compare_video.py
-    env_kwargs.update(sensor_level=args.sensor_level, estimate_obs=True, estimator_gain=args.estimator_gain)
+    env_kwargs.update(sensor_level=args.sensor_level, estimate_obs=True, estimator_gain=args.estimator_gain,
+                      strict_guard=args.strict_guard, guard_descent_scale=args.guard_descent_scale)
     label = "PID + filter" if args.pid else f"agent ({args.model.parent.name}) + filter"
+    if args.strict_guard:
+        label += f", guard {args.guard_descent_scale:g}x strict"
     out = args.out or Path("results/compare/2026-12-11_cam_video") / (
-        f"{'pid' if args.pid else args.model.parent.name}_{args.sensor_level}_seeds_"
+        f"{'pid' if args.pid else args.model.parent.name}_{args.sensor_level}"
+        f"{'_strict' if args.strict_guard else ''}{f'_gscale{args.guard_descent_scale:g}' if args.guard_descent_scale != 1.0 else ''}_seeds_"
         f"{'_'.join(str(seed) for seed in args.seeds)}.mp4")
     out.parent.mkdir(parents=True, exist_ok=True)
 
