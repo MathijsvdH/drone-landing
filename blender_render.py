@@ -675,7 +675,9 @@ def keyframe_animation(data, truck, wheels, drone, props, camera, mode):
         # Camera: chase = behind and beside the truck looking between drone and pad
         drone_pos, pad_pos = Vector(f["drone_pos"]), Vector(f["pad_pos"])
         target = (drone_pos + pad_pos) / 2
-        shot = {"cut": "wide" if i < cut_at else "chase", "highcut": "high" if i < cut_at else "chase"}.get(mode, mode)
+        # highcut: the drone starts only ~0.4 m above the pad in stage road, so cut by time instead: the last 1.5 s close up
+        shot = {"cut": "wide" if i < cut_at else "chase",
+                "highcut": "high" if i < max(fps, len(frames) - int(1.5 * fps)) else "chase"}.get(mode, mode)
         camera.data.lens = {"chase": 30, "high": 24}.get(shot, 45)
         camera.data.keyframe_insert("lens", frame=i)
         if shot == "high":
