@@ -25,8 +25,12 @@ FOLLOW_VEL_ERROR = 0.5
 # speeding up or braking at an acceleration drawn per episode from pad_accel_range
 SPEED_SEGMENT_SEC = (1.0, 3.0)
 # Stage road (docs/road_design.md): the vehicle drives straights and bends at its constant speed. At 25 km/h a 15-40 m
-# radius is 1.2-3.2 m/s^2 sideways, a car driving normally through a bend.
+# radius would be 1.2-3.2 m/s^2 sideways, a car driving normally through a bend; capped at ROAD_MAX_LATERAL_ACC.
 ROAD_RADIUS = (15.0, 40.0)  # m
+# Bends are never sharper than this: the rate limiter changes the velocity command by at most 0.08 m/s per 33 ms =
+# 2.4 m/s^2, so no controller can follow a vehicle turning harder (step 0, experiments.md 2026-12-11: ~10% success
+# above it for both). Capped at exactly the limiter's rate (user's choice), so the sharpest bends have no margin.
+ROAD_MAX_LATERAL_ACC = 2.4  # m/s^2
 ROAD_BEND_DEG = (30.0, 90.0)  # heading change per bend
 ROAD_STRAIGHT_SEC = (1.0, 4.0)
 
@@ -352,7 +356,7 @@ class LandingAviary(BaseRLAviary):
         first = True
         while t < self.EPISODE_LEN_SEC:
             if bend:
-                radius = self.np_random.uniform(*ROAD_RADIUS)
+                radius = self.np_random.uniform(max(ROAD_RADIUS[0], speed ** 2 / ROAD_MAX_LATERAL_ACC), ROAD_RADIUS[1])
                 angle = np.radians(self.np_random.uniform(*ROAD_BEND_DEG))
                 curvature = float(self.np_random.choice([-1.0, 1.0])) / radius
                 duration = angle * radius / speed
