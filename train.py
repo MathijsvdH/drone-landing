@@ -120,7 +120,10 @@ ACCEL = {  # slow's recipe on a vehicle at 4-30 km/h that speeds up and brakes a
 # with run 11's relative actions. The broadcast acceleration stays in the observation (always 0 here) so stage road,
 # where the vehicle brakes for bends, has the same observation.
 FAST = {**{k: v for k, v in ACCEL.items() if k != "pad_accel"}, "relative_action_scale": 2.0}
-PRESETS = {"slow": SLOW, "accel": ACCEL, "fast": FAST}
+# road: stage fast's final task (25 km/h, guard v2) on a route with bends (docs/road_design.md, 2026-12-11), with the
+# guard's limit enforced after the rate limiter (strict, experiments.md 2026-12-11)
+ROAD = {**FAST, "pad_speed": [4.0, 6.94], "landing_guard": 2, "road_route": True, "strict_guard": True}
+PRESETS = {"slow": SLOW, "accel": ACCEL, "fast": FAST, "road": ROAD}
 
 
 def parse_args() -> argparse.Namespace:
@@ -168,6 +171,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--landing-guard", type=int, nargs="?", const=1, default=0, choices=[0, 1, 2],
                         help="safety layer: descend only when lined up above the pad, and slowly near it. "
                              "Without a number = v1 (run 17), 2 = v2 (climbs back when low and not lined up, run 19)")
+    parser.add_argument("--strict-guard", action=argparse.BooleanOptionalAction, default=False,
+                        help="the landing guard's limit also holds after the rate limiter (from stage road on)")
+    parser.add_argument("--road-route", action=argparse.BooleanOptionalAction, default=False,
+                        help="stage road: the vehicle drives straights and bends at its constant speed")
     parser.add_argument("--fast-speed-share", type=float, default=None,
                         help="training only: this share of episodes draws the pad speed from the top quarter of the "
                              "range (run 18); evaluation stays uniform")
@@ -224,7 +231,9 @@ def main() -> None:
                   "fast_speed_share": args.fast_speed_share,
                   "sensor_level": args.sensor_level,
                   "sensor_layers": tuple(args.sensor_layers),
-                  "marker_obs": args.marker_obs}
+                  "marker_obs": args.marker_obs,
+                  "strict_guard": args.strict_guard,
+                  "road_route": args.road_route}
     # env_kwargs and the commit are a record of exactly what was trained; evaluate.py reads the flat keys
     config = {**vars(args), "env_kwargs": env_kwargs, "git_commit": git_commit(),
               "omp_num_threads": os.environ["OMP_NUM_THREADS"]}

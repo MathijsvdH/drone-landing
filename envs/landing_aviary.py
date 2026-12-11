@@ -24,6 +24,11 @@ FOLLOW_VEL_ERROR = 0.5
 # Changing pad speed: the pad drives toward a new target speed (from pad_speed_range) every few seconds,
 # speeding up or braking at an acceleration drawn per episode from pad_accel_range
 SPEED_SEGMENT_SEC = (1.0, 3.0)
+# Stage road (docs/road_design.md): the vehicle drives straights and bends at its constant speed. At 25 km/h a 15-40 m
+# radius is 1.2-3.2 m/s^2 sideways, a car driving normally through a bend.
+ROAD_RADIUS = (15.0, 40.0)  # m
+ROAD_BEND_DEG = (30.0, 90.0)  # heading change per bend
+ROAD_STRAIGHT_SEC = (1.0, 4.0)
 
 # Success criteria (milestone 1). Evaluation always uses these; training can use stricter ones
 MAX_TOUCHDOWN_SPEED = 0.5  # m/s, relative to the pad
@@ -96,6 +101,8 @@ class LandingAviary(BaseRLAviary):
                  estimator_gain: float = 0.3,
                  estimate_obs: bool = False,
                  strict_guard: bool = False,
+                 guard_descent_scale: float = 1.0,
+                 road_route: bool = False,
                  ):
         self.EPISODE_LEN_SEC = episode_len_sec
         self.pad_speed_range = pad_speed_range  # m/s, sampled per episode; (0, 0) = static pad
@@ -107,6 +114,12 @@ class LandingAviary(BaseRLAviary):
         self.start_following = start_following
         self.pad_per_physics_step = pad_per_physics_step
         self.pad_accel_range = pad_accel_range
+        # Stage road: the vehicle follows a route of straights and bends (constant speed) instead of a straight line
+        self.road_route = road_route
+        if road_route and pad_accel_range is not None:
+            raise ValueError("road_route drives at a constant speed; it can't be combined with pad_accel_range")
+        if road_route and pad_speed_range[0] <= 0:
+            raise ValueError("road_route needs a moving vehicle (pad_speed_range above 0)")
         # Set before super().__init__, which already calls _observationSpace
         self.own_velocity_obs = own_velocity_obs
         # Max change of the velocity command per control step (m/s); None = commands applied as they come
@@ -123,6 +136,9 @@ class LandingAviary(BaseRLAviary):
         # Off: the guard only limits the command before the rate limiter, as in every run so far. On: its limit also
         # holds after the rate limiter (2026-12-11 test, evaluation only).
         self.strict_guard = strict_guard
+        # Multiplies the descent the guard allows (1.0 = as designed). For the 2026-12-11 sweep: how fast should the drone
+        # come down through the camera's blind zone? Faster means less estimate drift but harder touchdowns.
+        self.guard_descent_scale = guard_descent_scale
         self.guard_clipped = False
         # Training only: this share of episodes draws the pad speed from the top quarter of pad_speed_range (where
         # stage fast's failures are); None = uniform, as before. Evaluation never sets it.
@@ -218,6 +234,10 @@ class LandingAviary(BaseRLAviary):
         if self.pad_accel_range is not None:
             self.pad_accel = self.np_random.uniform(*self.pad_accel_range)
             self.speed_schedule = self._drawSpeedSchedule()
+        if self.road_route:
+            self.route = self._drawRoute(speed)
+            self.road_curvature = self.route[0][1]
+            self.pad_acc = self._centripetal()
         self.INIT_XYZS = np.array([[self.pad_pos[0] + xy[0], self.pad_pos[1] + xy[1], z]])
         if self.world_state is None:
             super()._housekeeping()  # library: zero its counters, (re)load plane, drone and pad
@@ -297,6 +317,8 @@ class LandingAviary(BaseRLAviary):
     def _advancePad(self, dt: float) -> None:
         if self.pad_accel_range is not None:
             self._updatePadSpeed(dt)
+        elif self.road_route:
+            self._followRoute(dt)
         self.pad_pos = self.pad_pos + self.pad_vel * dt
         self._movePadBody()
 
@@ -321,6 +343,44 @@ class LandingAviary(BaseRLAviary):
         change = float(np.clip(target - speed, -self.pad_accel * dt, self.pad_accel * dt))
         self.pad_vel = (speed + change) * self.pad_heading
         self.pad_acc = change / dt * self.pad_heading  # what the vehicle broadcasts: +-pad_accel, or 0 at its target
+
+    def _drawRoute(self, speed: float) -> list[tuple[float, float]]:
+        # (start time, curvature 1/m, + = left) per segment, alternating straight and bend, drawn at reset so a seed
+        # fixes the whole route. The episode starts at a random point: in a bend or on a straight, part-way through it.
+        route, t = [], 0.0
+        bend = bool(self.np_random.random() < 0.5)
+        first = True
+        while t < self.EPISODE_LEN_SEC:
+            if bend:
+                radius = self.np_random.uniform(*ROAD_RADIUS)
+                angle = np.radians(self.np_random.uniform(*ROAD_BEND_DEG))
+                curvature = float(self.np_random.choice([-1.0, 1.0])) / radius
+                duration = angle * radius / speed
+            else:
+                curvature, duration = 0.0, self.np_random.uniform(*ROAD_STRAIGHT_SEC)
+            if first:
+                duration *= self.np_random.uniform(0.0, 1.0)  # what is left of the segment the episode starts in
+                first = False
+            route.append((t, curvature))
+            t += duration
+            bend = not bend
+        return route
+
+    def _centripetal(self) -> np.ndarray:
+        # What the vehicle broadcasts in a bend: v^2 / R towards the inside of the bend (0 on a straight)
+        speed = float(np.linalg.norm(self.pad_vel))
+        left = np.array([-self.pad_heading[1], self.pad_heading[0], 0.0])
+        return speed ** 2 * self.road_curvature * left
+
+    def _followRoute(self, dt: float) -> None:
+        # Turn the heading at the current segment's curvature; the speed stays the same
+        self.pad_time += dt
+        self.road_curvature = next(k for start, k in reversed(self.route) if start <= self.pad_time)
+        speed = float(np.linalg.norm(self.pad_vel))
+        angle = np.arctan2(self.pad_heading[1], self.pad_heading[0]) + speed * self.road_curvature * dt
+        self.pad_heading = np.array([np.cos(angle), np.sin(angle), 0.0])
+        self.pad_vel = speed * self.pad_heading
+        self.pad_acc = self._centripetal()
 
     def _knownPadVelocity(self) -> np.ndarray:
         # The vehicle's velocity as the drone knows it: from the datalink with the sensor model on, else exact
@@ -361,6 +421,12 @@ class LandingAviary(BaseRLAviary):
 
     def _guardFloor(self) -> float:
         # The lowest vertical velocity the guard allows now (negative = that much descent; positive = must climb)
+        floor = self._guardFloorAsDesigned()
+        if floor < 0 and self.guard_descent_scale != 1.0:
+            return floor * self.guard_descent_scale
+        return floor
+
+    def _guardFloorAsDesigned(self) -> float:
         if self.sensors is None:
             relative = self._getDroneStateVector(0)[0:3] - self.pad_pos
         else:

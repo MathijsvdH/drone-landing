@@ -55,8 +55,12 @@ def parse_args() -> argparse.Namespace:
                         help="PID only: the gains tuned for this stage (pid_baseline.PID_GAINS); default: the static / slow gains")
     parser.add_argument("--landing-guard", type=int, nargs="?", const=1, default=0, choices=[0, 1, 2],
                         help="PID only: fly through the landing guard, 1 = v1, 2 = v2 (agents use their config.json)")
+    parser.add_argument("--road-route", action="store_true",
+                        help="stage road: the vehicle drives straights and bends (agents and PID; docs/road_design.md)")
     parser.add_argument("--strict-guard", action="store_true",
                         help="the landing guard's limit also holds after the rate limiter (2026-12-11 test; agents and PID)")
+    parser.add_argument("--guard-descent-scale", type=float, default=None,
+                        help="multiply the descent the landing guard allows (2026-12-11 sweep; agents and PID)")
     parser.add_argument("--pad-accel-obs", action="store_true",
                         help="PID only: the pad's acceleration in the observation (agents use their config.json)")
     parser.add_argument("--sensor-level", choices=SENSOR_LEVELS, default=None,
@@ -164,6 +168,9 @@ def training_env_kwargs(model: Path) -> dict:
         "sensor_level": config.get("sensor_level"),
         "sensor_layers": tuple(config.get("sensor_layers") or SENSOR_LAYERS),
         "marker_obs": config.get("marker_obs", False),
+        # Stage road (run 25 on)
+        "road_route": config.get("road_route", False),
+        "strict_guard": config.get("strict_guard", False),
     }
 
 
@@ -177,6 +184,7 @@ def run_episode(env: LandingAviary, policy: AgentPolicy | PIDLander, seed: int, 
     max_speed, max_tilt = 0.0, 0.0  # in-flight safety: loss of control shows here even when the landing still counts
     guard_steps = 0  # how often the landing guard had to slow the descent (only reported when it is on)
     seen_steps, estimate_errors = 0, []  # sensor model on: how often the marker was seen, how wrong the estimate was
+    bend_steps = 0  # stage road: steps while the vehicle is in a bend
     blind_steps, entry_error = 0, None  # sensor model on: time below the camera's minimum height, error on entering it
     while True:
         obs, reward, terminated, truncated, info = env.step(policy.act(obs))
@@ -186,6 +194,7 @@ def run_episode(env: LandingAviary, policy: AgentPolicy | PIDLander, seed: int, 
         max_speed = max(max_speed, float(np.linalg.norm(state[10:13])))
         max_tilt = max(max_tilt, float(np.degrees(max(abs(state[7]), abs(state[8])))))
         guard_steps += int(info.get("guard_clipped", False))
+        bend_steps += int(env.road_route and env.road_curvature != 0.0)
         if "estimate_error" in info:
             seen_steps += int(info["marker_visible"])
             estimate_errors.append(info["estimate_error"])
@@ -221,6 +230,10 @@ def run_episode(env: LandingAviary, policy: AgentPolicy | PIDLander, seed: int, 
         **({"pad_accel": env.pad_accel, "pad_speed_end": float(np.linalg.norm(env.pad_vel))}
            if env.pad_accel_range is not None else {}),
         **({"guard_steps": guard_steps} if env.landing_guard else {}),
+        # Stage road: was the vehicle in a bend at the end (touchdown), and how sharp is the route's sharpest bend
+        **({"bend_at_end": env.road_curvature != 0.0, "curvature_end": env.road_curvature,
+            "lateral_acc_end": float(np.linalg.norm(env.pad_acc)), "bend_steps_share": bend_steps / steps}
+           if env.road_route else {}),
         # The error at the end is the one the drone landed with (touchdown or the last step)
         **({"marker_seen_share": seen_steps / steps, "estimate_error_mean": float(np.mean(estimate_errors)),
             "estimate_error_max": float(np.max(estimate_errors)), "estimate_error_end": estimate_errors[-1],
@@ -285,8 +298,12 @@ def default_out(args: argparse.Namespace, pad_speed: tuple) -> Path:
                                                     ("pps", args.pad_per_physics_step)) if flag)
     if args.pad_accel is not None:
         name += f"_accel{args.pad_accel[0]:g}-{args.pad_accel[1]:g}"
+    if args.road_route:
+        name += "_road"
     if args.strict_guard:
         name += "_strictguard"
+    if args.guard_descent_scale is not None:
+        name += f"_gscale{args.guard_descent_scale:g}"
     if args.sensor_level:
         name += f"_sens-{args.sensor_level}"
         if args.sensor_layers and set(args.sensor_layers) != set(SENSOR_LAYERS):
@@ -313,10 +330,16 @@ def main() -> None:
             env_kwargs[flag] = True
     if args.pad_accel is not None:
         env_kwargs["pad_accel_range"] = tuple(args.pad_accel)
+    if args.road_route:
+        env_kwargs["road_route"] = True
     if args.strict_guard:
         if not env_kwargs.get("landing_guard"):
             raise SystemExit("--strict-guard needs a landing guard (the model's config or --landing-guard)")
         env_kwargs["strict_guard"] = True
+    if args.guard_descent_scale is not None:
+        if not env_kwargs.get("landing_guard"):
+            raise SystemExit("--guard-descent-scale needs a landing guard (the model's config or --landing-guard)")
+        env_kwargs["guard_descent_scale"] = args.guard_descent_scale
     if args.sensor_level:
         env_kwargs["sensor_level"] = args.sensor_level
         env_kwargs["sensor_layers"] = tuple(args.sensor_layers or SENSOR_LAYERS)

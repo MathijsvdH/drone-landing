@@ -23,6 +23,8 @@ ACCEL_ENV = {"pad_speed_range": (4.0, 8.33), "speed_limit": 10.0, "drag": True, 
 FAST_ENV = {k: v for k, v in ACCEL_ENV.items() if k != "pad_accel_range"}  # constant speed (preset fast)
 STAGE_ENV = {"accel": ACCEL_ENV, "fast": FAST_ENV, "cam": {**FAST_ENV, "estimate_obs": True}}
 STAGE_ENV["cam_descent"] = STAGE_ENV["cam"]
+STAGE_ENV["cam_guard"] = {**STAGE_ENV["cam"], "strict_guard": True}
+STAGE_ENV["road"] = {**FAST_ENV, "road_route": True, "strict_guard": True}
 GRID_ACCEL = {
     "kp": [2.4, 3.6, 4.8],  # first sweep: 1.2 < 2.4 (40% vs 56% averaged over the grid)
     "ki": [0.5, 1.0],  # needed again at speed (drag + the inner loop's velocity lag); first sweep: 0 -> 7%, 2 overshoots
@@ -57,8 +59,28 @@ GRID_CAM_DESCENT = {
     "descent": [0.5, 0.75, 1.0, 1.5],  # m/s, sets min_descent and max_descent; 0.5 = the tuned cam_realistic
     "estimator_gain": [0.6],
 }
-GRIDS = {"accel": GRID_ACCEL, "fast": GRID_FAST, "cam": GRID_CAM, "cam_descent": GRID_CAM_DESCENT}
-ENV_PARAMS = {"estimator_gain"}  # grid keys that set the environment, not the PID
+# cam_guard (2026-12-11): the PID's descent speed re-tuned for each guard descent limit, strict guard on. Without it the
+# PID's own 0.5 m/s would cap it once the guard allows more, and the sweep would compare a tuned agent with a detuned PID.
+GRID_CAM_GUARD = {
+    "kp": [2.4],
+    "ki": [1.0],
+    "align_radius": [0.3],
+    "descent": [0.5, 0.75, 1.0, 1.5],
+    "estimator_gain": [0.6],
+    "guard_descent_scale": [1.0, 1.5, 2.0, 3.0],
+}
+# road: the fast gains plus the tools for bends: feed the broadcast (centripetal) acceleration forward, and descend only
+# on a straight (steady_descent: no descent while the broadcast acceleration is non-zero)
+GRID_ROAD = {
+    "kp": [2.4, 3.6],
+    "ki": [0.5, 1.0],
+    "align_radius": [0.15, 0.3],
+    "accel_lead": [0.0, 0.15, 0.3],
+    "steady_descent": [False, True],
+}
+GRIDS = {"accel": GRID_ACCEL, "fast": GRID_FAST, "cam": GRID_CAM, "cam_descent": GRID_CAM_DESCENT,
+         "cam_guard": GRID_CAM_GUARD, "road": GRID_ROAD}
+ENV_PARAMS = {"estimator_gain", "guard_descent_scale"}  # grid keys that set the environment, not the PID
 
 
 def parse_args() -> argparse.Namespace:
