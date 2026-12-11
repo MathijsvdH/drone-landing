@@ -10,12 +10,12 @@ import numpy as np
 import pybullet as p
 from PIL import Image, ImageDraw
 
-from envs.landing_aviary import LandingAviary
+from envs.landing_aviary import PAD_HEIGHT, LandingAviary
 from envs.sensors import SENSOR_LEVELS
 from evaluate import load_agent, training_env_kwargs
 from pid_baseline import PID_GAINS, PIDLander
-from record_video import HOLD_SECONDS, video_env
-from scenery import add_scenery, chase_view, heading_of, paint_sky
+from record_video import HOLD_SECONDS, render, reset_with_floor, video_env
+from scenery import paint_sky
 
 # Stage cam: what a downward camera on the drone would see, next to the chase view. An illustration only: no controller
 # sees these images. The sensor model (envs/sensors.py) hands them a marker fix with noise, delay and dropouts, and they
@@ -48,6 +48,27 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seeds", type=int, nargs="+", default=[2000, 2001, 2002])
     parser.add_argument("--out", type=Path, default=None)
     return parser.parse_args()
+
+
+class PadMarker:
+    # A landing "H" on the pad (visual only, no collision), so the onboard image has a marker to show. The physics pad
+    # never rotates, so neither does the marker.
+    PARTS = [([0.15, 0.025], [0.0, 0.11]), ([0.15, 0.025], [0.0, -0.11]), ([0.025, 0.11], [0.0, 0.0])]
+
+    def __init__(self, env: LandingAviary):
+        self.env = env
+        self.bodies = []
+        for half, offset in self.PARTS:
+            visual = p.createVisualShape(p.GEOM_BOX, halfExtents=[*half, 0.002], rgbaColor=[0.98, 0.8, 0.1, 1],
+                                         physicsClientId=env.CLIENT)
+            body = p.createMultiBody(baseMass=0, baseCollisionShapeIndex=-1, baseVisualShapeIndex=visual,
+                                     basePosition=[0, 0, -10], physicsClientId=env.CLIENT)
+            self.bodies.append((body, np.array([*offset, 0.002])))
+
+    def place(self) -> None:
+        for body, offset in self.bodies:
+            position = [self.env.pad_pos[0] + offset[0], self.env.pad_pos[1] + offset[1], PAD_HEIGHT + offset[2]]
+            p.resetBasePositionAndOrientation(body, position, [0, 0, 0, 1], physicsClientId=self.env.CLIENT)
 
 
 def camera_matrices(env: LandingAviary) -> tuple[np.ndarray, list, list]:
@@ -147,16 +168,13 @@ def panel(env: LandingAviary, label: str, state_text: str, blind_time: float) ->
     return image
 
 
-def frame(env: LandingAviary, truck, label: str, caption: str, blind_time: float) -> np.ndarray:
-    heading = heading_of(env, truck)
-    truck.place(env.pad_pos, heading)
+def frame(env: LandingAviary, marker: PadMarker, label: str, caption: str, blind_time: float) -> np.ndarray:
+    marker.place()
     state_text = marker_state(env)
     canvas = Image.new("RGB", (WIDTH, HEIGHT), DARK)
     canvas.paste(onboard(env, state_text), (0, BAR))
     chase_h = SIDE * 9 // 16
-    proj = p.computeProjectionMatrixFOV(fov=50, aspect=SIDE / chase_h, nearVal=0.05, farVal=400,
-                                        physicsClientId=env.CLIENT)
-    canvas.paste(Image.fromarray(shoot(env, chase_view(env, heading), proj, SIDE, chase_h)), (CAM, BAR))
+    canvas.paste(Image.fromarray(render(env, width=SIDE, height=chase_h)), (CAM, BAR))  # the plain follow view
     canvas.paste(panel(env, label, state_text, blind_time), (CAM, BAR + chase_h))
     draw = ImageDraw.Draw(canvas)
     draw.text((16, 10), caption, fill=(240, 240, 240), font_size=20)
@@ -191,14 +209,14 @@ def main() -> None:
     fps = env.CTRL_FREQ  # one frame per control step = real time
     with imageio.get_writer(out, fps=fps, codec="libx264", quality=7) as video:
         for seed in args.seeds:
-            obs, _ = env.reset(seed=seed)
-            truck = add_scenery(env, seed)
+            obs, _ = reset_with_floor(env, seed)
+            marker = PadMarker(env)
             policy.reset()
             blind_time = 0.0  # below the camera's minimum height, where the drone dead-reckons
             while True:
-                caption = (f"{args.sensor_level} sensors   seed {seed}   truck {np.linalg.norm(env.pad_vel) * 3.6:.0f} km/h"
+                caption = (f"{args.sensor_level} sensors   seed {seed}   vehicle {np.linalg.norm(env.pad_vel) * 3.6:.0f} km/h"
                            f"   t = {env.step_counter / env.PYB_FREQ:4.1f} s")
-                video.append_data(frame(env, truck, label, caption, blind_time))
+                video.append_data(frame(env, marker, label, caption, blind_time))
                 obs, _, terminated, truncated, info = env.step(policy.act(obs))
                 height = env._getDroneStateVector(0)[2] - env.pad_pos[2]
                 blind_time += env.CTRL_TIMESTEP * (height < env.sensors.level.cam_min_height)
@@ -207,7 +225,7 @@ def main() -> None:
             result = info["outcome"]
             if info["touchdown_speed"] is not None:
                 result += f"   {info['touchdown_speed']:.2f} m/s   {info['touchdown_offset'] * 100:.1f} cm off centre"
-            final = frame(env, truck, label, f"{args.sensor_level} sensors   seed {seed}   {result}", blind_time)
+            final = frame(env, marker, label, f"{args.sensor_level} sensors   seed {seed}   {result}", blind_time)
             for _ in range(int(HOLD_SECONDS * fps)):
                 video.append_data(final)
             print(f"seed {seed}: {result}   blind zone {blind_time:.1f} s")

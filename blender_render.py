@@ -26,8 +26,10 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--poses", type=Path, required=True)
     parser.add_argument("--frames-dir", type=Path, required=True)
-    parser.add_argument("--camera", choices=["chase", "wide", "cut"], default="chase",
-                        help="cut: the wide shot first, the chase cam once the drone is within 0.5 m above the pad")
+    parser.add_argument("--camera", choices=["chase", "wide", "cut", "high", "highcut"], default="chase",
+                        help="cut: the wide shot first, the chase cam once the drone is within 0.5 m above the pad; "
+                             "high: behind and well above the truck, so a bend in the road ahead is visible (stage road); "
+                             "highcut: the high shot first, then the chase cam for the landing")
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--samples", type=int, default=16, help="per pixel; the denoiser cleans up the rest")
@@ -96,7 +98,7 @@ def textured(name: str, colour_a, colour_b, scale=8.0, roughness=0.8, bump=0.0, 
 TRACK_FADE = 0.45  # m beyond ROAD_HALF over which the track fades into the forest floor
 
 
-def track_material():
+def track_material(uv: bool = False):
     # The whole track in one material: across the track (the object's local y, in metres) a colour ramp gives the
     # grass strip in the middle, dirt, the two wheel ruts and an edge fading into the forest floor. Noise shifts the
     # borders, so they are soft and wavy instead of straight stripes, and varies the brightness along the track.
@@ -106,12 +108,15 @@ def track_material():
     bsdf = nodes.get("Principled BSDF")
     bsdf.inputs["Roughness"].default_value = 0.93
     coords = nodes.new("ShaderNodeTexCoord")
+    # Straight track: a box, across = its local y. Curved track (stage road): a strip whose UV is (along, across) in
+    # metres, so the same ramp works along a bend.
+    source = coords.outputs["UV" if uv else "Object"]
     xyz = nodes.new("ShaderNodeSeparateXYZ")
-    links.new(coords.outputs["Object"], xyz.inputs["Vector"])
+    links.new(source, xyz.inputs["Vector"])
     wobble = nodes.new("ShaderNodeTexNoise")
     wobble.inputs["Scale"].default_value = 1.2
     wobble.inputs["Detail"].default_value = 4.0
-    links.new(coords.outputs["Object"], wobble.inputs["Vector"])
+    links.new(source, wobble.inputs["Vector"])
 
     def math_node(op, a, b=None, value=None):
         node = nodes.new("ShaderNodeMath")
@@ -141,7 +146,7 @@ def track_material():
     variation = nodes.new("ShaderNodeTexNoise")
     variation.inputs["Scale"].default_value = 9.0
     variation.inputs["Detail"].default_value = 8.0
-    links.new(coords.outputs["Object"], variation.inputs["Vector"])
+    links.new(source, variation.inputs["Vector"])
     shade = nodes.new("ShaderNodeHueSaturation")
     links.new(ramp.outputs["Color"], shade.inputs["Color"])
     brightness = nodes.new("ShaderNodeMath")
@@ -414,9 +419,35 @@ def load_kit(folder: Path) -> dict | None:
     return kit
 
 
-def build_world(m, start, heading, seed, kit=None):
+def curved_track(path, mat):
+    # Stage road: the track as a strip along the logged route (x, y, heading every 0.5 m), UV = (along, across) in
+    # metres, at the same height as the straight track's top
+    half = ROAD_HALF + TRACK_FADE
+    along = [0.0]
+    for k in range(1, len(path)):
+        along.append(along[-1] + (Vector(path[k][0:2]) - Vector(path[k - 1][0:2])).length)
+    vertices, faces = [], []
+    for i, (x, y, heading) in enumerate(path):
+        left = Vector((-math.sin(heading), math.cos(heading), 0))
+        centre = Vector((x, y, GROUND - 0.0015))
+        vertices += [centre + left * half, centre - left * half]
+        if i:
+            faces.append((2 * i - 2, 2 * i - 1, 2 * i + 1, 2 * i))
+    mesh = bpy.data.meshes.new("road")
+    mesh.from_pydata(vertices, [], faces)
+    uv = mesh.uv_layers.new(name="UVMap")
+    for loop in mesh.loops:
+        index = loop.vertex_index
+        uv.data[loop.index].uv = (along[index // 2], half if index % 2 == 0 else -half)
+    mesh.materials.append(mat)
+    obj = bpy.data.objects.new("road", mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    return obj, along
+
+
+def build_world(m, start, heading, seed, kit=None, path=None):
     # A dirt track through a forest, sized for the RC truck (track ~1.6 m wide), with real-size trees around it.
-    # The track follows the vehicle's line: stages slow to fast drive straight.
+    # The track follows the vehicle's line: straight in stages slow to fast, along the logged route in stage road.
     forward = Vector((math.cos(heading), math.sin(heading), 0))
     left = Vector((-math.sin(heading), math.cos(heading), 0))
     centre = Vector((start[0], start[1], GROUND))  # the truck drives in the middle of the track
@@ -424,10 +455,38 @@ def build_world(m, start, heading, seed, kit=None):
     middle = centre + forward * (ROAD_AHEAD - ROAD_BEHIND) / 2
     yaw = (0, 0, heading)
     box("ground", (length + 400, 600, 0.02), middle - Vector((0, 0, 0.012)), m["forest_floor"]).rotation_euler = yaw
-    # A thin plate just above the forest floor (top at -0.0015 vs the floor's -0.002): a thicker box showed its dark
-    # side face as a thin line along the track
-    track = box("road", (length, 2 * (ROAD_HALF + TRACK_FADE), 0.002), middle - Vector((0, 0, 0.0025)), m["track"])
-    track.rotation_euler = yaw
+    if path is None:
+        # A thin plate just above the forest floor (top at -0.0015 vs the floor's -0.002): a thicker box showed its
+        # dark side face as a thin line along the track
+        track = box("road", (length, 2 * (ROAD_HALF + TRACK_FADE), 0.002), middle - Vector((0, 0, 0.0025)), m["track"])
+        track.rotation_euler = yaw
+
+        def station(s):
+            return centre + forward * s, left
+        first, last = -ROAD_BEHIND, ROAD_AHEAD
+
+        def clear(spot, gap):
+            return True
+    else:
+        _, cumulative = curved_track(path, m["track_uv"])
+        start_index = min(range(len(path)), key=lambda k: (Vector(path[k][0:2]) - centre.xy).length)
+
+        def station(s):
+            # Point and left direction on the route s metres from the start (negative = behind), clamped to its ends
+            target = cumulative[start_index] + s
+            k = max(1, min(len(path) - 1, next((k for k, c in enumerate(cumulative) if c >= target), len(path) - 1)))
+            x, y, h = path[k]
+            return Vector((x, y, GROUND)), Vector((-math.sin(h), math.cos(h), 0))
+        first, last = -cumulative[start_index], cumulative[-1] - cumulative[start_index]
+        from mathutils.kdtree import KDTree
+        tree = KDTree(len(path))
+        for k, (x, y, _) in enumerate(path):
+            tree.insert((x, y, GROUND), k)
+        tree.balance()
+
+        def clear(spot, gap):
+            # In a bend, something placed beside one part of the route can land on another part: keep it off the track
+            return tree.find(spot)[2] >= gap
 
     rng = random.Random(seed)
 
@@ -515,36 +574,53 @@ def build_world(m, start, heading, seed, kit=None):
         def log_stack(spot):
             put("log_stacks", spot, rng.uniform(0.5, 0.9), tilt=0.0)
 
-    s = -ROAD_BEHIND
-    while s < ROAD_AHEAD:
+    def beside(s, side, gap):
+        point, across = station(s)
+        return point + side * across * gap
+
+    s = first
+    while s < last:
         for side in (1, -1):
             for _ in range(3):  # young pines and shrubs, denser further from the track
                 gap = ROAD_HALF + 1.2 + rng.expovariate(1 / 6)
                 if gap > 30:
                     continue
-                spot = centre + forward * (s + rng.uniform(-1.5, 1.5)) + side * left * gap
-                if rng.random() < 0.65:
+                spot = beside(s + rng.uniform(-1.5, 1.5), side, gap)
+                small = rng.random() < 0.65
+                if not clear(spot, ROAD_HALF + 1.0):
+                    continue
+                if small:
                     sapling(spot)
                 else:
                     shrub(spot, rng.uniform(0.4, 1.1))
             # Grass tufts along the edge of the track
             for _ in range(3):
-                tuft(centre + forward * (s + rng.uniform(-1, 1)) + side * left * rng.uniform(ROAD_HALF - 0.1, ROAD_HALF + 0.6))
+                spot = beside(s + rng.uniform(-1, 1), side, rng.uniform(ROAD_HALF - 0.1, ROAD_HALF + 0.6))
+                if clear(spot, ROAD_HALF - 0.15):
+                    tuft(spot)
             if rng.random() < 0.35:  # undergrowth and the odd rock, stump or log
-                shrub(centre + forward * (s + rng.uniform(-1, 1)) + side * left * rng.uniform(ROAD_HALF + 0.4, 3.5),
-                      rng.uniform(0.2, 0.6))
+                spot = beside(s + rng.uniform(-1, 1), side, rng.uniform(ROAD_HALF + 0.4, 3.5))
+                size = rng.uniform(0.2, 0.6)
+                if clear(spot, ROAD_HALF + 0.3):
+                    shrub(spot, size)
             if rng.random() < 0.15:
-                stone(centre + forward * (s + rng.uniform(-1, 1)) + side * left * rng.uniform(ROAD_HALF + 0.2, 2.5))
+                spot = beside(s + rng.uniform(-1, 1), side, rng.uniform(ROAD_HALF + 0.2, 2.5))
+                if clear(spot, ROAD_HALF + 0.2):
+                    stone(spot)
             if kit and rng.random() < 0.08:  # a fallen log beside the track now and then, sometimes a stack
-                spot = centre + forward * (s + rng.uniform(-1, 1)) + side * left * rng.uniform(ROAD_HALF + 0.5, 2.0)
-                (log_stack if rng.random() < 0.25 else fallen_log)(spot)
+                spot = beside(s + rng.uniform(-1, 1), side, rng.uniform(ROAD_HALF + 0.5, 2.0))
+                stack = rng.random() < 0.25
+                if clear(spot, ROAD_HALF + 0.5):
+                    log_stack(spot) if stack else fallen_log(spot)
             # Forest: dense near the track, pines and leafy trees mixed
             for _ in range(4):
                 gap = ROAD_HALF + 3.0 + rng.expovariate(1 / 10)
                 if gap > 45:
                     continue
-                spot = centre + forward * (s + rng.uniform(-1.5, 1.5)) + side * left * gap
-                (pine if rng.random() < 0.6 else leafy)(spot)
+                spot = beside(s + rng.uniform(-1.5, 1.5), side, gap)
+                is_pine = rng.random() < 0.6
+                if clear(spot, ROAD_HALF + 2.5):
+                    (pine if is_pine else leafy)(spot)
         s += 2.5
 
 
@@ -573,6 +649,7 @@ def setup_lighting():
 def keyframe_animation(data, truck, wheels, drone, props, camera, mode):
     frames = data["frames"]
     fps = data["fps"]
+    wheelbase = wheels[4].location.x - wheels[0].location.x  # front minus rear axle, in the truck's frame
     previous_heading = frames[0]["pad_heading"]
     wheel_angle = 0.0
     # For the cut: the first frame where the drone is within 0.5 m above the pad, but no earlier than 1 s in
@@ -585,8 +662,10 @@ def keyframe_animation(data, truck, wheels, drone, props, camera, mode):
         truck.keyframe_insert("location", frame=i)
         truck.keyframe_insert("rotation_quaternion", frame=i)
         wheel_angle += f["pad_speed"] / fps / 0.085  # rolling wheels (radius 8.5 cm)
-        for wheel in wheels:
-            wheel.rotation_euler = (math.pi / 2, wheel_angle, 0)
+        # Stage road: front wheels steer with the bend (bicycle model: angle = atan(wheelbase x curvature))
+        steer = math.atan(wheelbase * f.get("pad_curvature", 0.0))
+        for k, wheel in enumerate(wheels):
+            wheel.rotation_euler = (math.pi / 2, wheel_angle, steer if k >= 4 else 0.0)  # wheels[4:] = front axle
             wheel.keyframe_insert("rotation_euler", frame=i)
         drone.location = f["drone_pos"]
         drone.rotation_quaternion = Quaternion(f["drone_quat"])
@@ -596,10 +675,15 @@ def keyframe_animation(data, truck, wheels, drone, props, camera, mode):
         # Camera, as in scenery.py: chase = behind and beside the truck looking between drone and pad
         drone_pos, pad_pos = Vector(f["drone_pos"]), Vector(f["pad_pos"])
         target = (drone_pos + pad_pos) / 2
-        shot = mode if mode != "cut" else ("wide" if i < cut_at else "chase")
-        camera.data.lens = 30 if shot == "chase" else 45
+        shot = {"cut": "wide" if i < cut_at else "chase", "highcut": "high" if i < cut_at else "chase"}.get(mode, mode)
+        camera.data.lens = {"chase": 30, "high": 24}.get(shot, 45)
         camera.data.keyframe_insert("lens", frame=i)
-        if shot == "chase":
+        if shot == "high":
+            # Behind and above, looking a little ahead of the truck: the road's next bend is in the picture
+            back = Vector((math.cos(heading), math.sin(heading), 0))
+            target = pad_pos * 0.6 + drone_pos * 0.4 + back * 2.5
+            eye = pad_pos - back * 4.5 + Vector((0, 0, 3.8))
+        elif shot == "chase":
             distance = 1.6 + 1.3 * (drone_pos - pad_pos).length
             angle = heading + math.pi + math.radians(32)
             eye = target + Vector((math.cos(angle) * distance, math.sin(angle) * distance, 0.45 * distance))
@@ -677,6 +761,7 @@ def main() -> None:
     m = {
         "forest_floor": textured("forest_floor", (0.045, 0.07, 0.018), (0.12, 0.12, 0.035), scale=1.5, roughness=0.95, bump=0.3),
         "track": track_material(),
+        "track_uv": track_material(uv=True),
         "olive": textured("olive", (0.1, 0.11, 0.05), (0.13, 0.145, 0.07), scale=25.0, roughness=0.75),
         "olive_dark": material("olive_dark", (0.07, 0.075, 0.04), 0.7),
         "canvas": textured("canvas", (0.12, 0.11, 0.065), (0.16, 0.15, 0.09), scale=60.0, roughness=0.95, bump=0.15),
@@ -704,7 +789,7 @@ def main() -> None:
     first = data["frames"][0]
     truck, wheels = build_truck(m, data["pad_size"], data["pad_height"])
     drone, props = build_drone(m)
-    build_world(m, first["pad_pos"], first["pad_heading"], data["seed"], load_kit(args.kenney))
+    build_world(m, first["pad_pos"], first["pad_heading"], data["seed"], load_kit(args.kenney), data.get("road_path"))
     setup_lighting()
     camera_data = bpy.data.cameras.new("camera")
     camera_data.clip_start, camera_data.clip_end = 0.02, 500

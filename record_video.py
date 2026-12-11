@@ -65,6 +65,50 @@ def video_env(**env_kwargs) -> LandingAviary:
     return LandingAviary(fast_reset=False, **env_kwargs)
 
 
+def route_path(env: LandingAviary, behind: float = 20.0, after: float = 5.0) -> np.ndarray:
+    # Stage road: the pad's whole path for this episode (x, y, heading every physics step), from the route drawn at
+    # reset, with the same turn rate as the env; plus a straight lead-in behind the start and a few seconds of straight
+    # after the episode. Call right after reset, before the pad has moved.
+    speed = float(np.linalg.norm(env.pad_vel))
+    heading = float(np.arctan2(env.pad_vel[1], env.pad_vel[0]))
+    start = env.pad_pos[0:2]
+    points = [(*(start - behind * np.array([np.cos(heading), np.sin(heading)])), heading)]
+    position, dt, t = start.copy(), env.PYB_TIMESTEP, 0.0
+    while t < env.EPISODE_LEN_SEC + after:
+        points.append((*position, heading))
+        curvature = next((k for begin, k in reversed(env.route) if begin <= t), 0.0) if t < env.EPISODE_LEN_SEC else 0.0
+        t += dt
+        heading += speed * curvature * dt
+        position = position + speed * dt * np.array([np.cos(heading), np.sin(heading)])
+    return np.array(points)
+
+
+def draw_road(env: LandingAviary, width: float = 1.0) -> None:
+    # Visual-only road strip along the route (no collision shapes, so the physics are untouched), so a bend is visible
+    # in the plain render. One short box per metre.
+    path = route_path(env)
+    step = max(1, int(round(1.0 / (np.linalg.norm(env.pad_vel) * env.PYB_TIMESTEP))))
+    visual = p.createVisualShape(p.GEOM_BOX, halfExtents=[0.55, width / 2, 0.001], rgbaColor=[0.33, 0.33, 0.35, 1],
+                                 physicsClientId=env.CLIENT)
+    line = p.createVisualShape(p.GEOM_BOX, halfExtents=[0.3, 0.02, 0.001], rgbaColor=[0.95, 0.95, 0.9, 1],
+                               physicsClientId=env.CLIENT)
+    for i, (x, y, heading) in enumerate(path[1::step]):
+        quat = p.getQuaternionFromEuler([0, 0, heading])
+        p.createMultiBody(baseMass=0, baseCollisionShapeIndex=-1, baseVisualShapeIndex=visual,
+                          basePosition=[x, y, 0.001], baseOrientation=quat, physicsClientId=env.CLIENT)
+        if i % 2 == 0:  # dashed centre line
+            p.createMultiBody(baseMass=0, baseCollisionShapeIndex=-1, baseVisualShapeIndex=line,
+                              basePosition=[x, y, 0.0025], baseOrientation=quat, physicsClientId=env.CLIENT)
+    x, y, heading = path[0]  # the straight lead-in behind the start
+    length = float(np.linalg.norm(path[1][0:2] - path[0][0:2]))
+    lead = p.createVisualShape(p.GEOM_BOX, halfExtents=[length / 2, width / 2, 0.001], rgbaColor=[0.33, 0.33, 0.35, 1],
+                               physicsClientId=env.CLIENT)
+    middle = (path[0][0:2] + path[1][0:2]) / 2
+    p.createMultiBody(baseMass=0, baseCollisionShapeIndex=-1, baseVisualShapeIndex=lead,
+                      basePosition=[*middle, 0.001], baseOrientation=p.getQuaternionFromEuler([0, 0, heading]),
+                      physicsClientId=env.CLIENT)
+
+
 def reset_with_floor(env: LandingAviary, seed: int):
     # The ground is 100 x 100 m visually; a 30 km/h pad drives ~125 m in an episode. Add a ring of visual-only copies
     # of the ground around it (collisions off, so the physics are untouched). The full reset removes them again.
@@ -75,6 +119,8 @@ def reset_with_floor(env: LandingAviary, seed: int):
                 if dx or dy:
                     tile = p.loadURDF("plane.urdf", [dx, dy, 0], useFixedBase=True, physicsClientId=env.CLIENT)
                     p.setCollisionFilterGroupMask(tile, -1, 0, 0, physicsClientId=env.CLIENT)
+    if env.road_route:
+        draw_road(env)
     return obs, info
 
 

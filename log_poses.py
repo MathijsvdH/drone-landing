@@ -11,6 +11,7 @@ import numpy as np
 from envs.landing_aviary import PAD_HEIGHT, PAD_SIZE, LandingAviary
 from evaluate import checkpoint_label, load_agent, run_dir, training_config, training_env_kwargs
 from pid_baseline import PID_GAINS, PIDLander
+from record_video import route_path
 
 # Replays episodes and writes every frame's poses to JSON, so a demo video can be rendered outside PyBullet (Blender).
 # Evaluation is deterministic and seeded, so a logged episode is exactly the evaluated one; the outcome is printed
@@ -25,6 +26,8 @@ def parse_args() -> argparse.Namespace:
                         help="model .zip, or 'pid' (then --task gives the task and the stage's PID gains)")
     parser.add_argument("--task", type=Path, default=None, help="with --model pid: the model whose task to fly")
     parser.add_argument("--seeds", type=int, nargs="+", required=True)
+    parser.add_argument("--pid-gains", choices=PID_GAINS, default=None,
+                        help="with --model pid: these gains instead of the task model's stage gains (e.g. road)")
     parser.add_argument("--out-dir", type=Path, default=None,
                         help="default: <run>/poses/ (for the PID: results/pid/poses/)")
     return parser.parse_args()
@@ -32,7 +35,7 @@ def parse_args() -> argparse.Namespace:
 
 def make_policy(args: argparse.Namespace, env: LandingAviary):
     if str(args.model) == "pid":
-        gains = PID_GAINS.get(training_config(args.task).get("preset"), {})
+        gains = PID_GAINS.get(args.pid_gains or training_config(args.task).get("preset"), {})
         return PIDLander(speed_limit=env.SPEED_LIMIT, dt=env.CTRL_TIMESTEP, feedforward=env.own_velocity_obs, **gains)
     return load_agent(args.model, deterministic=True)
 
@@ -48,12 +51,25 @@ def frame(env: LandingAviary) -> dict:
         "pad_pos": env.pad_pos.round(5).tolist(),  # centre of the pad's top surface
         "pad_heading": round(float(np.arctan2(env.pad_vel[1], env.pad_vel[0])), 6),  # driving direction (rad)
         "pad_speed": round(float(np.linalg.norm(env.pad_vel)), 5),
+        **({"pad_curvature": round(float(env.road_curvature), 6)} if env.road_route else {}),  # 1/m, + = left; steering
     }
+
+
+def road_points(env: LandingAviary, spacing: float = 0.5) -> list[list[float]]:
+    # Stage road: the whole route as (x, y, heading) every `spacing` m, from 40 m behind the start (straight) to a few
+    # seconds after the episode, so Blender can lay the track along it
+    path = route_path(env, behind=40.0, after=8.0)
+    lead = [path[0][0:2] + (path[1][0:2] - path[0][0:2]) * f for f in np.arange(0.0, 1.0, spacing / 40.0)]
+    step = max(1, int(round(spacing / (np.linalg.norm(env.pad_vel) * env.PYB_TIMESTEP))))
+    heading0 = path[0][2]
+    points = [[*xy, heading0] for xy in lead] + [list(point) for point in path[1::step]]
+    return [[round(float(v), 4) for v in point] for point in points]
 
 
 def log_episode(env: LandingAviary, policy, seed: int) -> dict:
     obs, _ = env.reset(seed=seed)
     policy.reset()
+    road = road_points(env) if env.road_route else None
     frames = [frame(env)]
     while True:
         obs, _, terminated, truncated, info = env.step(policy.act(obs))
@@ -61,7 +77,7 @@ def log_episode(env: LandingAviary, policy, seed: int) -> dict:
         if terminated or truncated:
             break
     return {"seed": seed, "outcome": info["outcome"], "touchdown_speed": info["touchdown_speed"],
-            "touchdown_offset": info["touchdown_offset"], "frames": frames}
+            "touchdown_offset": info["touchdown_offset"], "frames": frames, **({"road_path": road} if road else {})}
 
 
 def main() -> None:
