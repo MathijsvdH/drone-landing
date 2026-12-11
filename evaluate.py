@@ -175,6 +175,7 @@ def run_episode(env: LandingAviary, policy: AgentPolicy | PIDLander, seed: int, 
     max_speed, max_tilt = 0.0, 0.0  # in-flight safety: loss of control shows here even when the landing still counts
     guard_steps = 0  # how often the landing guard had to slow the descent (only reported when it is on)
     seen_steps, estimate_errors = 0, []  # sensor model on: how often the marker was seen, how wrong the estimate was
+    blind_steps, entry_error = 0, None  # sensor model on: time below the camera's minimum height, error on entering it
     while True:
         obs, reward, terminated, truncated, info = env.step(policy.act(obs))
         total += reward
@@ -186,6 +187,12 @@ def run_episode(env: LandingAviary, policy: AgentPolicy | PIDLander, seed: int, 
         if "estimate_error" in info:
             seen_steps += int(info["marker_visible"])
             estimate_errors.append(info["estimate_error"])
+            # Blind-zone hypothesis (2026-12-09): the less time spent dead-reckoning below the camera's minimum
+            # height, the less the estimate drifts before touchdown
+            if state[2] - env.pad_pos[2] < env.sensors.level.cam_min_height:
+                blind_steps += 1
+                if entry_error is None:
+                    entry_error = info["estimate_error"]
         for key, value in info.items():
             if key.startswith("reward/"):
                 reward_sums[key] = reward_sums.get(key, 0.0) + value
@@ -214,7 +221,9 @@ def run_episode(env: LandingAviary, policy: AgentPolicy | PIDLander, seed: int, 
         **({"guard_steps": guard_steps} if env.landing_guard else {}),
         # The error at the end is the one the drone landed with (touchdown or the last step)
         **({"marker_seen_share": seen_steps / steps, "estimate_error_mean": float(np.mean(estimate_errors)),
-            "estimate_error_max": float(np.max(estimate_errors)), "estimate_error_end": estimate_errors[-1]}
+            "estimate_error_max": float(np.max(estimate_errors)), "estimate_error_end": estimate_errors[-1],
+            "blind_zone_s": blind_steps * env.CTRL_TIMESTEP, "estimate_error_blind_entry": entry_error,
+            "dead_reckon_end_s": env.sensors.time_since_detection}
            if estimate_errors else {}),
         **reward_sums,
     }

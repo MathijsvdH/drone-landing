@@ -22,6 +22,7 @@ ACCEL_ENV = {"pad_speed_range": (4.0, 8.33), "speed_limit": 10.0, "drag": True, 
               "action_rate_limit": 0.08, "pad_accel_obs": True}
 FAST_ENV = {k: v for k, v in ACCEL_ENV.items() if k != "pad_accel_range"}  # constant speed (preset fast)
 STAGE_ENV = {"accel": ACCEL_ENV, "fast": FAST_ENV, "cam": {**FAST_ENV, "estimate_obs": True}}
+STAGE_ENV["cam_descent"] = STAGE_ENV["cam"]
 GRID_ACCEL = {
     "kp": [2.4, 3.6, 4.8],  # first sweep: 1.2 < 2.4 (40% vs 56% averaged over the grid)
     "ki": [0.5, 1.0],  # needed again at speed (drag + the inner loop's velocity lag); first sweep: 0 -> 7%, 2 overshoots
@@ -46,7 +47,17 @@ GRID_CAM = {
     "descent_gain": [0.6, 1.5],  # descent speed per metre of height (default 0.6)
     "estimator_gain": [0.1, 0.3, 0.6],  # env setting: share of the way to each camera fix
 }
-GRIDS = {"accel": GRID_ACCEL, "fast": GRID_FAST, "cam": GRID_CAM}
+# cam_descent (2026-12-11): the blind-zone test. Only the constant descent speed (min = max) changes, the rest stays at
+# cam_realistic. In the last 20 cm the guard caps the PID anyway; a faster approach reaches the blind zone sooner and the
+# rate limiter carries part of that speed through it, which is what the agent does (experiments.md 2026-12-11).
+GRID_CAM_DESCENT = {
+    "kp": [2.4],
+    "ki": [1.0],
+    "align_radius": [0.3],
+    "descent": [0.5, 0.75, 1.0, 1.5],  # m/s, sets min_descent and max_descent; 0.5 = the tuned cam_realistic
+    "estimator_gain": [0.6],
+}
+GRIDS = {"accel": GRID_ACCEL, "fast": GRID_FAST, "cam": GRID_CAM, "cam_descent": GRID_CAM_DESCENT}
 ENV_PARAMS = {"estimator_gain"}  # grid keys that set the environment, not the PID
 
 
@@ -70,6 +81,8 @@ def evaluate_config(job: tuple[dict, int, int, dict]) -> list[dict]:
     params, seed, episodes, env_kwargs = job
     env = LandingAviary(**env_kwargs, **{k: v for k, v in params.items() if k in ENV_PARAMS})
     gains = {k: v for k, v in params.items() if k not in ENV_PARAMS}
+    if "descent" in gains:  # one constant descent speed
+        gains["min_descent"] = gains["max_descent"] = gains.pop("descent")
     policy = PIDLander(speed_limit=env.SPEED_LIMIT, dt=env.CTRL_TIMESTEP, feedforward=True, **gains)
     rows = [{**params, **run_episode(env, policy, seed + i, gui=False)} for i in range(episodes)]
     env.close()
@@ -85,7 +98,7 @@ def main() -> None:
         env_kwargs["pad_speed_range"] = tuple(args.pad_speed)
         name += f"_pad{args.pad_speed[0]:g}-{args.pad_speed[1]:g}"
     name += {0: "", 1: "_guard", 2: "_guard2"}[args.landing_guard]
-    if args.stage == "cam":
+    if args.stage.startswith("cam"):
         if not args.sensor_level:
             raise SystemExit("--stage cam needs --sensor-level")
         env_kwargs["sensor_level"] = args.sensor_level
