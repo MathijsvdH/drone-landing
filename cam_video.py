@@ -15,7 +15,6 @@ from envs.sensors import SENSOR_LEVELS
 from evaluate import load_agent, training_env_kwargs
 from pid_baseline import PID_GAINS, PIDLander
 from record_video import HOLD_SECONDS, render, reset_with_floor, video_env
-from scenery import paint_sky
 
 # Stage cam: what a downward camera on the drone would see, next to the chase view. An illustration only: no controller
 # sees these images. The sensor model (envs/sensors.py) hands them a marker fix with noise, delay and dropouts, and they
@@ -84,10 +83,9 @@ def camera_matrices(env: LandingAviary) -> tuple[np.ndarray, list, list]:
 
 
 def shoot(env: LandingAviary, view, proj, width: int, height: int) -> np.ndarray:
-    _, _, rgba, _, segmentation = p.getCameraImage(width, height, view, proj, shadow=1,
-                                                   renderer=p.ER_TINY_RENDERER, physicsClientId=env.CLIENT)
-    rgb = np.reshape(rgba, (height, width, 4))[:, :, :3].astype(np.uint8)
-    return paint_sky(rgb, np.reshape(segmentation, (height, width)))
+    _, _, rgba, _, _ = p.getCameraImage(width, height, view, proj, shadow=1,
+                                        renderer=p.ER_TINY_RENDERER, physicsClientId=env.CLIENT)
+    return np.reshape(rgba, (height, width, 4))[:, :, :3].astype(np.uint8)
 
 
 def to_pixel(point: np.ndarray, view, proj, size: int) -> tuple[float, float] | None:

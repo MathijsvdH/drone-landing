@@ -672,7 +672,7 @@ def keyframe_animation(data, truck, wheels, drone, props, camera, mode):
         drone.keyframe_insert("location", frame=i)
         drone.keyframe_insert("rotation_quaternion", frame=i)
 
-        # Camera, as in scenery.py: chase = behind and beside the truck looking between drone and pad
+        # Camera: chase = behind and beside the truck looking between drone and pad
         drone_pos, pad_pos = Vector(f["drone_pos"]), Vector(f["pad_pos"])
         target = (drone_pos + pad_pos) / 2
         shot = {"cut": "wide" if i < cut_at else "chase", "highcut": "high" if i < cut_at else "chase"}.get(mode, mode)

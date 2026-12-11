@@ -12,8 +12,7 @@ from PIL import Image
 from envs.landing_aviary import LandingAviary
 from evaluate import AgentPolicy, load_agent, training_config, training_env_kwargs
 from pid_baseline import PID_GAINS, PIDLander
-from record_video import HOLD_SECONDS, caption, pretty_frame, render, reset_with_floor, video_env
-from scenery import add_scenery
+from record_video import HOLD_SECONDS, caption, render, reset_with_floor, video_env
 
 
 # Two models side by side on the same seeds, for results/compare/. The shorter episode freezes on its last frame.
@@ -26,9 +25,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--labels", nargs=2, required=True, metavar=("LEFT", "RIGHT"))
     parser.add_argument("--seeds", type=int, nargs="+", required=True)
     parser.add_argument("--out", type=Path, required=True, help="e.g. results/compare/<date>_<topic>/<name>.mp4")
-    parser.add_argument("--pretty", action="store_true",
-                        help="demo look: full-size truck with the pad on its roof, road, trees, sky (visual only)")
-    parser.add_argument("--camera", choices=["chase", "wide", "pip"], default="chase", help="with --pretty")
     parser.add_argument("--pid-gains", choices=PID_GAINS, default=None,
                         help="with --right pid: these gains instead of the left model's stage gains (e.g. road)")
     # Task settings added after the model was trained, applied to both sides (evaluate.py has the same flags)
@@ -44,29 +40,23 @@ def make_policy(path: Path, env: LandingAviary, stage: str | None) -> AgentPolic
     return load_agent(path, deterministic=True)
 
 
-def episode(path: Path, env_kwargs: dict, label: str, seed: int, stage: str | None,
-            pretty: bool, camera: str) -> list[np.ndarray]:
+def episode(path: Path, env_kwargs: dict, label: str, seed: int, stage: str | None) -> list[np.ndarray]:
     env = video_env(**env_kwargs)
     policy = make_policy(path, env, stage)
-    if pretty:
-        obs, _ = env.reset(seed=seed)
-        truck = add_scenery(env, seed)
-    else:
-        obs, _ = reset_with_floor(env, seed)
-    shot = (lambda: pretty_frame(env, truck, camera)) if pretty else (lambda: render(env))
+    obs, _ = reset_with_floor(env, seed)
     policy.reset()
     frames = []
     while True:
         speed = np.linalg.norm(env.pad_vel)  # current speed: it changes from stage accel on
-        now = f"truck {speed * 3.6:.0f} km/h" if pretty else f"pad {speed:.2f} m/s"
-        frames.append(caption(shot(), f"{label}   seed {seed}   {now}   t = {env.step_counter / env.PYB_FREQ:4.1f} s"))
+        now = f"pad {speed:.2f} m/s" if speed < 2 else f"vehicle {speed * 3.6:.0f} km/h"
+        frames.append(caption(render(env), f"{label}   seed {seed}   {now}   t = {env.step_counter / env.PYB_FREQ:4.1f} s"))
         obs, _, terminated, truncated, info = env.step(policy.act(obs))
         if terminated or truncated:
             break
     result = info["outcome"]
     if info["touchdown_speed"] is not None:
         result += f"  {info['touchdown_speed']:.2f} m/s  {info['touchdown_offset'] * 100:.1f} cm"
-    frames.append(caption(shot(), f"{label}   seed {seed}   {result}"))
+    frames.append(caption(render(env), f"{label}   seed {seed}   {result}"))
     env.close()
     print(f"{label} seed {seed}: {result}")
     return frames
@@ -99,8 +89,8 @@ def main() -> None:
     env.close()
     with imageio.get_writer(args.out, fps=fps, codec="libx264", quality=8) as video:
         for seed in args.seeds:
-            left = episode(args.left, left_kwargs, args.labels[0], seed, stage, args.pretty, args.camera)
-            right = episode(args.right, right_kwargs, args.labels[1], seed, stage, args.pretty, args.camera)
+            left = episode(args.left, left_kwargs, args.labels[0], seed, stage)
+            right = episode(args.right, right_kwargs, args.labels[1], seed, stage)
             for i in range(max(len(left), len(right)) + int(HOLD_SECONDS * fps)):
                 frame = np.hstack([half(left[min(i, len(left) - 1)]), half(right[min(i, len(right) - 1)])])
                 video.append_data(np.ascontiguousarray(frame))
