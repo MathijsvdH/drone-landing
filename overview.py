@@ -59,10 +59,24 @@ SECTIONS = [
         ],
     },
     {
-        "title": "Stage cam: test, realistic sensors",
+        "title": "Stage cam: test, realistic sensors, guard enforced (strict) with a 1.5x descent limit",
+        "kind": "test",
+        "note": "The landing guard's limit holds after the rate limiter for both controllers, and allows 1.5x its "
+                "designed descent speed through the camera's blind zone (chosen on validation, 2026-12-11). Run 20 "
+                "+ filter (gain 0.6) vs PID + filter (cam_realistic gains). Fresh seeds 240000-249999.",
+        "rows": [
+            ("Run 20 + filter, seed 0", "results/compare/2026-12-11_cam_test_guard15/run20_seed0.csv"),
+            ("Run 20 + filter, seed 1", "results/compare/2026-12-11_cam_test_guard15/run20_seed1.csv"),
+            ("Run 20 + filter, seed 2", "results/compare/2026-12-11_cam_test_guard15/run20_seed2.csv"),
+            ("PID + filter", "results/compare/2026-12-11_cam_test_guard15/pid.csv"),
+        ],
+    },
+    {
+        "title": "Stage cam: first test, realistic sensors, guard as designed (not enforced after the rate limiter)",
         "kind": "test",
         "note": "Run 20 (trained with perfect information) gets the same filtered position estimate as the PID "
-                "(filter gain 0.6). Reserved cam seeds 80000-89999.",
+                "(filter gain 0.6). Reserved cam seeds 80000-89999. The agent's advantage here came from descending "
+                "through the blind zone faster than the guard's limit (experiments.md 2026-12-11).",
         "rows": [
             ("Run 20 + filter, seed 0", f"{RUN20[0]}/eval/4000k_filter_seed80000_n10000_sens-realistic_egain0.6.csv"),
             ("Run 20 + filter, seed 1", f"{RUN20[1]}/eval/4000k_filter_seed80000_n10000_sens-realistic_egain0.6.csv"),
