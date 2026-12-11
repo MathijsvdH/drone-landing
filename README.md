@@ -38,6 +38,33 @@ At the Crazyflie's top speed (up to 30 km/h, runs 14-19) the agent kept a ~0.1% 
 seed (tilt close to the drone's limit), while the PID had 0 / 20,000. There the PID is the right tool; the top speed
 was lowered to 25 km/h, with fresh training, validation and test seeds.
 
+### Stage cam: realistic sensors (final)
+
+The same 25 km/h vehicle, but the drone no longer knows exactly where the pad is. The relative position comes from a
+camera that sees a marker on the pad: noisy, 67 ms late, and lost when the drone tilts too far or is in the last
+30 cm (the marker no longer fits in the image). The vehicle's velocity arrives over a datalink (100 ms late, noisy,
+packets lost in bursts), and the drone's own velocity has noise and a bias. Both controllers steer on the same
+position filter and fly through the same safety layers. The agent is run 20, never trained on noise. Test seeds
+240000-249999, 10,000 episodes per controller.
+
+| Controller | Success (95% interval) | Hardest touchdown | Offset from centre (median) | Time to land (median) |
+|------------|------------------------|-------------------|-----------------------------|-----------------------|
+| PPO (run 20 + filter), seed 0 | **97.6%** (97.3-97.9) | 0.50 m/s | **3.8 cm** | **2.6 s** |
+| PPO (run 20 + filter), seed 1 | **97.5%** (97.1-97.7) | 0.44 m/s | 3.7 cm | 2.5 s |
+| PPO (run 20 + filter), seed 2 | 96.1% (95.7-96.4) | 0.61 m/s | 4.0 cm | 2.6 s |
+| PID + filter | 95.7% (95.3-96.1) | **0.39 m/s** | 4.4 cm | 5.8 s |
+
+Almost all failures are landings more than 10 cm off-centre: in the blind last 30 cm the filter can only
+dead-reckon, and its estimate drifts ~4 cm/s for both controllers. So the time spent there decides most of the result.
+On two of three training seeds the agent fails ~40% less often than the PID (paired on the same seeds); the third is
+level. It lands 2.2x faster; the PID keeps the softer worst case (no touchdown over 0.5 m/s, no crash).
+
+How we got here matters. A first test showed the agent failing 5x less often (97.6% vs 88.1%). The cause turned out
+to be the safety layers, not the controller: the landing guard capped the descent *before* the rate limiter, and the
+agent's large sideways corrections used up the limiter's budget, so its descent never slowed to the guard's cap. It
+crossed the blind zone in 0.9 s, the PID in 1.4 s. With the guard enforced after the rate limiter, both landed ~89%.
+Letting both descend 1.5x faster through the blind zone (chosen on validation seeds) gave the result above.
+
 ### Stage slow: pad moving in a straight line at 0.2-0.5 m/s (final)
 
 <p align="center">
@@ -90,6 +117,10 @@ Each change was tested in its own training run, one change at a time:
   The final claims use 10,000 episodes per controller.
 - Results that look perfect on one training seed may not replicate: run 7a had 0 failures on seed 0 but 7 on seed 2.
   The final stage-slow agent was therefore confirmed on three seeds.
+- A safety layer can be bypassed without anyone intending it. The landing guard limited the descent command before the
+  rate limiter; an agent that makes large sideways corrections keeps its descent above the guard's limit, because the
+  limiter spends its whole budget sideways. Enforcing the limit on what is actually applied closed the gap, and changed
+  the stage-cam conclusion from "5x fewer failures" to "as good or slightly better".
 - At 30 km/h the action had to change. With an absolute velocity command and a 10 m/s speed limit, exploration noise
   was ±3 m/s, and the agent learned to fly along without ever descending. Commanding a correction on top of the
   vehicle's velocity, which is how real flight stacks layer guidance and control, broke that trap.
@@ -156,8 +187,9 @@ Run names are `<run number>_<stage>[_<tag>]` (e.g. `08_slow_soft`, `14_fast`).
 - [x] slow: pad moving in a straight line at constant speed (as safe as the PID, softer, more precise and 3x faster)
 - [x] accel: fast vehicle (up to 30 km/h) with random speed changes (first attempt, replaced by stage fast)
 - [x] fast: vehicle at a constant 4-25 km/h with a landing guard (practically as safe as the PID, 2.7x faster)
-- [ ] cam: camera-based relative position (marker detection with realistic noise, delay and dropouts; in progress)
-- [ ] road: road route: braking for a bend, accelerating out (video footage only, if time is left)
+- [x] cam: camera-based relative position (marker with realistic noise, delay and dropouts; agent as good or better
+  than the PID under the same, enforced safety layers, 2.2x faster)
+- [ ] road: the vehicle drives straights and bends (up to 2.4 m/s² sideways; in progress)
 - [ ] ship: ship deck (heave / pitch / roll, waiting for a calm window)
 - [ ] Future work: wind and wake turbulence, learning from pixels end-to-end
 
