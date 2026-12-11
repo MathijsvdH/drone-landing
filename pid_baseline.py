@@ -34,6 +34,10 @@ PID_GAINS = {
     "cam_mild": {"kp": 2.4, "ki": 1.0, "align_radius": 0.3, "min_descent": 0.5, "descent_gain": 0.6},  # 100%, 6.3 s
     "cam_realistic": {"kp": 2.4, "ki": 1.0, "align_radius": 0.3, "min_descent": 0.5, "descent_gain": 0.6},  # 94%, 6.3 s
     "cam_harsh": {"kp": 2.4, "ki": 1.0, "align_radius": 0.3, "min_descent": 0.3, "descent_gain": 1.5},  # 36%, 6.6 s
+    # road: stage fast 25 km/h on a route with bends up to 2.4 m/s^2, strict guard (pid_tune.py --stage road, 500-599,
+    # 2026-12-11). 82%, 9.0 s (fast gains: 75%). Feeding the vehicle's sideways acceleration forward (0.15 s) helps a
+    # little; descending only on straights (steady_descent) fails (4%): the straights are too short to wait for.
+    "road": {"kp": 2.4, "ki": 1.0, "align_radius": 0.3, "accel_lead": 0.15},
 }
 # The filter gain each controller flies with per sensor level (chosen on 500-599; run 20's guard and the PID's filter)
 CAM_ESTIMATOR_GAIN = {"pid": {"mild": 0.3, "realistic": 0.6, "harsh": 0.6},
