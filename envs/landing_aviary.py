@@ -95,6 +95,7 @@ class LandingAviary(BaseRLAviary):
                  marker_obs: bool = False,
                  estimator_gain: float = 0.3,
                  estimate_obs: bool = False,
+                 strict_guard: bool = False,
                  ):
         self.EPISODE_LEN_SEC = episode_len_sec
         self.pad_speed_range = pad_speed_range  # m/s, sampled per episode; (0, 0) = static pad
@@ -119,6 +120,9 @@ class LandingAviary(BaseRLAviary):
         # Landing guard: limits only the descent part of the velocity command (see GUARD_*), between the policy and the
         # rate limiter. Off = commands go through unchanged, as before.
         self.landing_guard = int(landing_guard)  # 0 off, 1 = v1 (run 17; True in its config), 2 = v2
+        # Off: the guard only limits the command before the rate limiter, as in every run so far. On: its limit also
+        # holds after the rate limiter (2026-12-11 test, evaluation only).
+        self.strict_guard = strict_guard
         self.guard_clipped = False
         # Training only: this share of episodes draws the pad speed from the top quarter of pad_speed_range (where
         # stage fast's failures are); None = uniform, as before. Evaluation never sets it.
@@ -280,6 +284,8 @@ class LandingAviary(BaseRLAviary):
             action = self._guardLanding(action)
         if self.action_rate_limit is not None:
             action = self._limitActionRate(action)
+            if self.landing_guard and self.strict_guard:
+                action = self._enforceGuard(action)
         return super().step(action)
 
     def _physics(self, rpm, nth_drone):
@@ -343,12 +349,23 @@ class LandingAviary(BaseRLAviary):
         a = np.asarray(action, dtype=float).reshape(4)
         norm = np.linalg.norm(a[0:3])
         velocity = self.SPEED_LIMIT * abs(a[3]) * (a[0:3] / norm if norm > 0 else np.zeros(3))
+        floor = self._guardFloor()
+        self.guard_clipped = bool(velocity[2] < floor)
+        if not self.guard_clipped:
+            return action
+        velocity[2] = floor
+        speed = np.linalg.norm(velocity)
+        if speed == 0:
+            return np.zeros((1, 4))
+        return np.hstack([velocity / speed, min(speed / self.SPEED_LIMIT, 1.0)]).reshape(1, 4)
+
+    def _guardFloor(self) -> float:
+        # The lowest vertical velocity the guard allows now (negative = that much descent; positive = must climb)
         if self.sensors is None:
             relative = self._getDroneStateVector(0)[0:3] - self.pad_pos
         else:
             relative = -self.estimator.estimate  # what the drone believes; the true position would be cheating
         offset, height = float(np.linalg.norm(relative[0:2])), float(relative[2])
-        cone = GUARD_SLOPE * max(0.0, offset - GUARD_RADIUS)
         if self.landing_guard == 2:
             cone = GUARD2_SLOPE * max(0.0, offset - GUARD2_RADIUS)
             # v2: height above the point where the drone touches; below the cone it must climb back
@@ -357,26 +374,25 @@ class LandingAviary(BaseRLAviary):
                 # Not lined up and too low: climb back to the dead zone; within the dead zone: only no descent (as v1).
                 # Lined up (offset within GUARD_RADIUS) a slow descent is always allowed: the contact height varies
                 # with tilt (2.5-4 cm), so a fixed one would hold a lined-up drone hovering millimetres above the pad.
-                min_vz = min(GUARD_CLIMB, max(0.0, (cone - GUARD_DEADBAND - clearance) / GUARD_TAU))
-                self.guard_clipped = bool(velocity[2] < min_vz)
-                velocity[2] = max(velocity[2], min_vz)
-            else:
-                max_descent = min(max((clearance - cone) / GUARD_TAU, GUARD_MIN_DESCENT),
-                                  GUARD_LAND_SPEED + GUARD_LAND_GAIN * clearance)
-                self.guard_clipped = bool(velocity[2] < -max_descent)
-                velocity[2] = max(velocity[2], -max_descent)
-            if not self.guard_clipped:
-                return action
-        else:
-            max_descent = max(0.0, min((height - cone) / GUARD_TAU, GUARD_LAND_SPEED + GUARD_LAND_GAIN * max(height, 0.0)))
-            self.guard_clipped = bool(velocity[2] < -max_descent)
-            if not self.guard_clipped:
-                return action
-            velocity[2] = -max_descent
-        speed = np.linalg.norm(velocity)
+                return min(GUARD_CLIMB, max(0.0, (cone - GUARD_DEADBAND - clearance) / GUARD_TAU))
+            return -min(max((clearance - cone) / GUARD_TAU, GUARD_MIN_DESCENT),
+                        GUARD_LAND_SPEED + GUARD_LAND_GAIN * clearance)
+        cone = GUARD_SLOPE * max(0.0, offset - GUARD_RADIUS)
+        return -max(0.0, min((height - cone) / GUARD_TAU, GUARD_LAND_SPEED + GUARD_LAND_GAIN * max(height, 0.0)))
+
+    def _enforceGuard(self, action: np.ndarray) -> np.ndarray:
+        # strict_guard: the guard's floor also holds for the command the rate limiter lets through. Without it, a policy
+        # whose horizontal changes use the limiter's whole budget keeps descending faster than the guard allows
+        # (experiments.md 2026-12-11). Raising the vertical command here may exceed the rate limit, but only towards
+        # less descent.
+        floor = self._guardFloor()
+        if self.applied_cmd[2] >= floor:
+            return action
+        self.applied_cmd[2] = floor
+        speed = np.linalg.norm(self.applied_cmd)
         if speed == 0:
             return np.zeros((1, 4))
-        return np.hstack([velocity / speed, min(speed / self.SPEED_LIMIT, 1.0)]).reshape(1, 4)
+        return np.hstack([self.applied_cmd / speed, speed / self.SPEED_LIMIT]).reshape(1, 4)
 
     def _limitActionRate(self, action: np.ndarray) -> np.ndarray:
         # Safety layer between policy and drone: the velocity command may change by at most action_rate_limit per

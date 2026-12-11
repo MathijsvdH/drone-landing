@@ -55,6 +55,8 @@ def parse_args() -> argparse.Namespace:
                         help="PID only: the gains tuned for this stage (pid_baseline.PID_GAINS); default: the static / slow gains")
     parser.add_argument("--landing-guard", type=int, nargs="?", const=1, default=0, choices=[0, 1, 2],
                         help="PID only: fly through the landing guard, 1 = v1, 2 = v2 (agents use their config.json)")
+    parser.add_argument("--strict-guard", action="store_true",
+                        help="the landing guard's limit also holds after the rate limiter (2026-12-11 test; agents and PID)")
     parser.add_argument("--pad-accel-obs", action="store_true",
                         help="PID only: the pad's acceleration in the observation (agents use their config.json)")
     parser.add_argument("--sensor-level", choices=SENSOR_LEVELS, default=None,
@@ -283,6 +285,8 @@ def default_out(args: argparse.Namespace, pad_speed: tuple) -> Path:
                                                     ("pps", args.pad_per_physics_step)) if flag)
     if args.pad_accel is not None:
         name += f"_accel{args.pad_accel[0]:g}-{args.pad_accel[1]:g}"
+    if args.strict_guard:
+        name += "_strictguard"
     if args.sensor_level:
         name += f"_sens-{args.sensor_level}"
         if args.sensor_layers and set(args.sensor_layers) != set(SENSOR_LAYERS):
@@ -309,6 +313,10 @@ def main() -> None:
             env_kwargs[flag] = True
     if args.pad_accel is not None:
         env_kwargs["pad_accel_range"] = tuple(args.pad_accel)
+    if args.strict_guard:
+        if not env_kwargs.get("landing_guard"):
+            raise SystemExit("--strict-guard needs a landing guard (the model's config or --landing-guard)")
+        env_kwargs["strict_guard"] = True
     if args.sensor_level:
         env_kwargs["sensor_level"] = args.sensor_level
         env_kwargs["sensor_layers"] = tuple(args.sensor_layers or SENSOR_LAYERS)
